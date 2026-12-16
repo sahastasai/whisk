@@ -2,6 +2,7 @@
 """Compare two Whisk release binaries on Linux under a 512 MiB address-space cap."""
 
 import argparse
+from dataclasses import dataclass
 from fractions import Fraction
 import os
 from pathlib import Path
@@ -13,13 +14,24 @@ import tempfile
 import time
 
 
+@dataclass(frozen=True)
+class Case:
+    targets: tuple[int, ...]
+    inputs: tuple[int, ...] = (0, 256)
+    options: tuple[str, ...] = ()
+    feasible: bool = True
+
+
 CASES = {
-    "Stock": ([0], []),
-    "Half": ([128], []),
-    "Grid edge": ([1], []),
-    "Weighted": ([95], ["--reactant-cost", "2"]),
-    "Three targets": ([5, 31, 95], []),
-    "Repeated target": ([64, 128, 128], []),
+    "Stock": Case((0,)),
+    "Half": Case((128,)),
+    "Grid edge": Case((1,)),
+    "Weighted": Case((95,), options=("--reactant-cost", "2")),
+    "Three targets": Case((5, 31, 95)),
+    "Repeated target": Case((64, 128, 128)),
+    "Intermediate stock": Case((52, 104), inputs=(0, 208)),
+    "Mixes cost zero": Case((128, 128), options=("--mixing-unit-cost", "0")),
+    "Unavailable target": Case((1,), inputs=(0,), feasible=False),
 }
 MEMORY_LIMIT = 512 * 1024 * 1024
 
@@ -28,7 +40,7 @@ def limit_address_space():
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
 
 
-def evaluate(expression):
+def evaluate(expression, supplies):
     tokens = iter(re.findall(r"[^()\s]+|[()]", expression))
 
     def read():
@@ -38,7 +50,7 @@ def evaluate(expression):
         if operation == "fluid":
             concentration = Fraction(next(tokens))
             volume = Fraction(next(tokens))
-            if concentration not in (0, 1) or volume != 1:
+            if concentration not in supplies or volume != 1:
                 raise ValueError(f"unavailable dispense in {expression}")
         elif operation == "mix":
             concentration = (read() + read()) / 2
@@ -54,7 +66,7 @@ def evaluate(expression):
     return result
 
 
-def measure(binary, args, targets, settings):
+def measure(binary, args, case, settings):
     env = {key: value for key, value in os.environ.items() if not key.startswith("FLUIDO_")}
     env.update(settings)
     with tempfile.TemporaryFile(mode="w+") as output:
@@ -69,9 +81,16 @@ def measure(binary, args, targets, settings):
         output.seek(0)
         report = output.read()
     if child.returncode:
+        if not case.feasible and "No valid mixer found" in report:
+            return elapsed, usage.ru_maxrss / 1024, [], ("No valid mixer found",)
         raise RuntimeError(report)
+    if not case.feasible:
+        raise ValueError(f"unexpected success:\n{report}")
     expressions = re.findall(r"^(?:best expr:|target [^:]+:) (.+)$", report, re.M)
-    if [evaluate(expr) for expr in expressions] != [Fraction(t, 256) for t in targets]:
+    supplies = {Fraction(tick, 256) for tick in case.inputs}
+    if [evaluate(expr, supplies) for expr in expressions] != [
+        Fraction(tick, 256) for tick in case.targets
+    ]:
         raise ValueError(f"wrong target concentrations:\n{report}")
     costs = tuple(re.findall(r"^(?:cost:|joint cost:|regularized cost:) .+$", report, re.M))
     if not costs:
@@ -89,15 +108,17 @@ def main():
     if config.runs < 1:
         parser.error("--runs must be positive")
     for name in config.case or CASES:
-        targets, options = CASES[name]
-        command = ["--time-limit", "10", "--input-space", "0", "--input-space", "1", *options]
-        for target in targets:
+        case = CASES[name]
+        command = ["--time-limit", "10", *case.options]
+        for source in case.inputs:
+            command.extend(["--input-space", str(source / 256)])
+        for target in case.targets:
             command.extend(["--target-concentration", str(target / 256)])
         modes = {
             "baseline": (config.baseline.resolve(), {}),
             "direct": (config.optimized.resolve(), {}),
         }
-        if len(targets) > 1:
+        if len(case.targets) > 1:
             modes.update({
                 "direct/2 jobs": (config.optimized.resolve(), {"FLUIDO_JOBS": "2"}),
                 "direct/cold": (config.optimized.resolve(), {"FLUIDO_PRICE_CACHE": "0"}),
@@ -105,7 +126,7 @@ def main():
         results = {mode: [] for mode in modes}
         for _ in range(config.runs):
             for mode, (binary, settings) in modes.items():
-                results[mode].append(measure(binary, command, targets, settings))
+                results[mode].append(measure(binary, command, case, settings))
         reference = results["direct"][0][2:]
         if any(run[2:] != reference for mode, runs in results.items()
                if mode != "baseline" for run in runs):

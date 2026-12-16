@@ -3,8 +3,10 @@
 The [Linux benchmark script](benchmark.py) compares two release executables.
 It validates exact ideal concentrations and available leaves in every printed
 plan. It checks that the optimized modes return the same expressions and
-costs, and reports the baseline costs for comparison. The process address
-space limit for each invocation is 512 MiB.
+costs and that those costs agree with the baseline. The
+`Intermediate stock`, `Mixes cost zero`, and `Unavailable target` cases
+exercise fallback inputs and failure behavior. Select a workload with
+`--case`. The address-space limit for each process is 512 MiB.
 
 ```sh
 git worktree add --detach /tmp/whisk-before 449ab6c
@@ -31,7 +33,7 @@ across the benchmark.
 | 5/256, 31/256, 95/256 | 2,857 ms | 97 ms | 89 ms |
 | 1/4, 1/2, 1/2 | 2,243 ms | 64 ms | 71 ms |
 
-Peak RSS was 11.1 MiB. Disabling the candidate memo raised the two
+Peak RSS across these rows was 11.1 MiB. Disabling the candidate memo raised the two
 serial multi-target cases to 169 ms and 111 ms. Use one worker by
 default. In the repeated-target case a single worker reused more of its
 pinned searches.
