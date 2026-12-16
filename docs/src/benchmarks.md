@@ -16,6 +16,38 @@ python3 docs/src/benchmark.py \
   /tmp/whisk-before/target/release/fluido target/release/fluido
 ```
 
+## Reproducing memory growth in the early public revision
+
+The June 2024 public revision `672f79f` predates the fixed-volume
+1:1 search. I ran its release binary with inputs 0 and 1 and target
+0.25 under the same 512 MiB address-space cap. Each historical row
+is one run. A larger rewrite budget let this same small query build
+substantially more graph and consume more RAM.
+
+| Revision and case | Requested rewrite time | Complete CLI time | Peak RSS | Outcome |
+|---|---:|---:|---:|---|
+| 2024, quarter strength | 1 s | 1.343 s | 56.3 MiB | 143,904 enodes, then time limit |
+| 2024, quarter strength | 5 s | 5.740 s | 338.5 MiB | 374,494 enodes, then time limit |
+| 2024, quarter strength | 10 s | 9.681 s | 469.9 MiB | Allocation failed under the process cap |
+| 2024, README sample, 0 and 0.04 to 0.01 | 1 s | 1.190 s | 107.2 MiB | 60,310 enodes, then time limit |
+| Current, quarter strength | Direct 1:1 path | 0.006 s | 12.6 MiB | Valid 1:1 plan, two mixes |
+
+The first two historical quarter-strength runs printed a candidate
+using concentrations 0.37 and 0.13, which the request did not supply.
+The earlier cost function penalized those leaves. The current request
+contract requires every dispense to come from the input space. Treat
+the historical measurements as evidence about graph growth, with
+the published 1:1 revision below providing the valid-plan
+comparisons. The current quarter time is a median of three runs.
+
+To reproduce the first historical row using a release binary from
+`672f79f` on Linux:
+
+```sh
+(ulimit -v 524288; ./target/release/fluido --time-limit 1 \
+  --input-space 0 --input-space 1 --target-concentration 0.25)
+```
+
 ## Larger workloads
 
 All runs use a 512 MiB address-space cap. This table separates the
