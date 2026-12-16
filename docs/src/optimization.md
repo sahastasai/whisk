@@ -140,4 +140,59 @@ scanned the graph again for each state and retained all past layers.
 The total state limit and exact-versus-achievable-bound reporting
 still apply.
 
+## Give independent work its own workers
+
+A target-order trial can run to completion with its own scratch
+workspace. A shared counter hands out the next unclaimed trial so
+a worker that finishes a quick trial can take another. The winner
+is still selected by cost, mix count, and the original starting
+position. The choices made within a trial remain sequential.
+
+Joint and merged graphs can be regularized independently. Inside
+one storage round, all candidate changes read the same starting
+graph. Workers can price those candidates concurrently. An
+incumbent can prune a candidate only when its bound and original
+position rule out a win. At the end of the round, the chosen
+change becomes the input to the next round. The two plans share
+a worker budget, and a completed plan releases its slot for the
+other plan's storage work.
+
+The same dependency analysis applies to split errors. Separate
+Monte Carlo batches can evaluate different samples once each
+batch knows where to start in the seeded random stream. Whisk
+returns the per-sample errors to an ordered accumulator to retain
+the original floating-point arithmetic. In exhaustive split
+analysis, corner masks are independent and each worker returns
+a maximum, so there is no ordered sum.
+
+### Audit the dependency boundaries with psync
+
+An audit against psync revision `bed23b9` used two async adapters
+around the actual Whisk calls, one for joint and merged
+regularization and one for two sampling batches. For example, the
+first adapter asked psync to explain this shape:
+
+```rust,ignore
+#[psync::graph(explain)]
+async fn compare_plans(joint: &str, merged: &str) -> Result<(String, String), String> {
+    let joint = plan(joint).await?;
+    let merged = plan(merged).await?;
+    Ok((joint, merged))
+}
+```
+
+Here `plan` wraps `regularize_dot`, and the sampling adapter wraps
+`expected_split_errors_dot`. With the psync checker installed, run
+`cargo psync check --facts --deny` on the adapters, then
+`cargo psync pdg compare_plans` or
+`cargo psync pdg independent_sample_batches`. The compiler-facts
+check found two concurrent levels and emitted zero warnings or
+notes. The two calls in each adapter were in the same level;
+the environment access it reported was a read of `FLUIDO_JOBS`.
+The audit checked the adapter boundaries. Production executes
+the CPU-bound operations on scoped worker threads and checks
+ordered selection and numerical replay independently.
+
+[psync](https://github.com/sahastasai/psync)
+
 [Measure the complete CLI](benchmarks.md) · [Read the contract](contract.md)

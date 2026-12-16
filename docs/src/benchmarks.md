@@ -48,6 +48,47 @@ To reproduce the first historical row using a release binary from
   --input-space 0 --input-space 1 --target-concentration 0.25)
 ```
 
+## Parallelism pass
+
+For this comparison the process was pinned to one logical CPU per
+core on the same eight-core Ryzen 7 PRO 4750U, with a 512 MiB
+address-space limit. The times are three-run medians in seconds.
+The first two time columns compare equal worker budgets. The
+prior release capped the worker count at four.
+
+| Workload | Prior, 4 workers | Current, 4 workers | Current, 8 workers | Current peak RSS at 8 |
+|---|---:|---:|---:|---:|
+| 8 distinct targets | 1.605 | 1.258 | 0.902 | 41.9 MiB |
+| 16 distinct targets | 2.999 | 2.414 | 1.626 | 41.7 MiB |
+| 32 distinct targets | 9.038 | 8.888 | 5.939 | 17.5 MiB |
+| 48 periodic outputs | 0.050 | 0.050 | 0.046 | 12.0 MiB |
+
+All four workloads produced byte-identical CLI output across
+three repeats, worker counts, and revisions. The larger peak
+on two cases comes from scoring storage candidates concurrently.
+The 32-target workload spends most of its time on extraction,
+where the larger pool of workers accounts for most of the gain.
+
+To repeat the large-query checks, use `cc5a19b` as the baseline and
+pass `--large --baseline-jobs 4 --jobs 4` or change `--jobs` to `8`. Select
+`--case '32 distinct'` to include the wider workload.
+
+### Split-error analysis
+
+On the regularized graph from the 32-target case, 300,000
+Monte Carlo samples took a median **0.690 s** with one worker
+and **0.196 s** with four. A run from the preceding revision
+took **0.692 s**. The per-target means and tolerance counts
+matched bit for bit at one, four, and eight workers. The sample
+call used `MEASURED_SPLIT_BIAS`, tolerance `0.005`, and seed `12345`.
+
+A synthetic 21-mix chain with 20 relevant splits has 1,048,576
+sign patterns. With split bound `0.05`, exhaustive error analysis
+took **0.451 s** with one worker, **0.130 s** with four, and
+**0.081 s** with eight, all three-run medians. The numerical
+report agreed bit for bit with the serial implementation.
+The complete corner search stayed exact.
+
 ## Larger workloads
 
 All runs use a 512 MiB address-space cap. This table separates the

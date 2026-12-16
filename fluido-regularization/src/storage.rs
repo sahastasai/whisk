@@ -16,10 +16,16 @@
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
 use petgraph::Direction;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+};
 
 use crate::dot_parser::Node;
-use fluido_types::cost::CostConfig;
+use fluido_types::{cost::CostConfig, parallelism::WorkerBudget};
 
 /// Give up on the exact minimum once this many sets of finished mixes have been reached.
 const EXACT_STATE_LIMIT: usize = 200_000;
@@ -428,13 +434,104 @@ fn unshare(graph: &DiGraph<Node, String>, mix: NodeIndex) -> DiGraph<Node, Strin
     graph
 }
 
+struct Unsharing {
+    mix: NodeIndex,
+    cost: f64,
+    graph: DiGraph<Node, String>,
+}
+
+fn can_improve(best: &Option<Unsharing>, current: f64, cost: f64, mix: NodeIndex) -> bool {
+    // An item can finish before an earlier, equally good item. Node order, rather
+    // than completion order, decides equal costs just as it does in the serial scan.
+    cost < current
+        && best.as_ref().map_or(true, |best| {
+            cost < best.cost || (cost == best.cost && mix < best.mix)
+        })
+}
+
+fn evaluate_unsharing(
+    graph: &DiGraph<Node, String>,
+    mix: NodeIndex,
+    params: &CostConfig,
+    worth_pricing: impl FnOnce(f64) -> bool,
+) -> Option<Unsharing> {
+    let candidate = unshare(graph, mix);
+    let (m, r) = mix_and_reactant_counts(&candidate);
+    let dag = MixDag::new(&candidate);
+    let lower = lower_bound(&dag);
+    if !worth_pricing(total_cost(params, m, r, lower)) {
+        return None;
+    }
+    let cost = total_cost(params, m, r, bounds_for(&dag, lower).measure());
+    Some(Unsharing {
+        mix,
+        cost,
+        graph: candidate,
+    })
+}
+
+fn best_unsharing(
+    graph: &DiGraph<Node, String>,
+    params: &CostConfig,
+    shared: &[NodeIndex],
+    current: f64,
+    budget: &WorkerBudget,
+) -> Option<Unsharing> {
+    let extra = if shared.len() >= 4 && graph.node_count() >= 24 {
+        shared.len() - 1
+    } else {
+        0
+    };
+    let slots = budget.claim(extra);
+    if slots.count() == 0 {
+        let mut best = None;
+        for &mix in shared {
+            if let Some(candidate) = evaluate_unsharing(graph, mix, params, |lower| {
+                can_improve(&best, current, lower, mix)
+            }) {
+                if can_improve(&best, current, candidate.cost, mix) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        return best;
+    }
+
+    let best = Mutex::new(None);
+    let next = AtomicUsize::new(0);
+    let evaluate = || {
+        while let Some(&mix) = shared.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let Some(candidate) = evaluate_unsharing(graph, mix, params, |lower| {
+                can_improve(&best.lock().unwrap(), current, lower, mix)
+            }) else {
+                continue;
+            };
+            let mut best = best.lock().unwrap();
+            if can_improve(&best, current, candidate.cost, mix) {
+                *best = Some(candidate);
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..slots.count() {
+            scope.spawn(evaluate);
+        }
+        evaluate();
+    });
+    best.into_inner().unwrap()
+}
+
 /// Storage-aware un-sharing. A mix whose two droplets feed two consumers forces one droplet to
 /// wait; giving the second consumer its own copy can lower the peak, at the price of the copied
 /// mixes and reactants. Repeatedly apply the single un-sharing that lowers
 /// `mixes * mixing cost + reactants * reactant cost + peak storage * storage cost` the most, until
 /// none does. A candidate whose cost with storage at its lower bound is no better is skipped
 /// without computing its exact storage.
-pub fn unshare_for_storage(graph: &mut DiGraph<Node, String>, params: &CostConfig) {
+pub fn unshare_for_storage(
+    graph: &mut DiGraph<Node, String>,
+    params: &CostConfig,
+    budget: &WorkerBudget,
+) {
     if params.storage_unit_cost <= 0.0 {
         return; // Storage is free: un-sharing only adds mixes and reactants.
     }
@@ -454,25 +551,10 @@ pub fn unshare_for_storage(graph: &mut DiGraph<Node, String>, params: &CostConfi
             .collect();
         shared.sort();
 
-        let mut best: Option<(f64, DiGraph<Node, String>)> = None;
-        for mix in shared {
-            let candidate = unshare(graph, mix);
-            let (m, r) = mix_and_reactant_counts(&candidate);
-            let dag = MixDag::new(&candidate);
-            let threshold = best.as_ref().map_or(current, |(cost, _)| *cost);
-            let lower = lower_bound(&dag);
-            if total_cost(params, m, r, lower) >= threshold {
-                continue;
-            }
-            let cost = total_cost(params, m, r, bounds_for(&dag, lower).measure());
-            if cost < threshold {
-                best = Some((cost, candidate));
-            }
-        }
-        match best {
-            Some((cost, better)) => {
-                current = cost;
-                *graph = better;
+        match best_unsharing(graph, params, &shared, current, budget) {
+            Some(best) => {
+                current = best.cost;
+                *graph = best.graph;
             }
             None => return,
         }
@@ -483,6 +565,19 @@ pub fn unshare_for_storage(graph: &mut DiGraph<Node, String>, params: &CostConfi
 mod tests {
     use super::*;
     use crate::dot_parser::{build_petgraph, parse_dot};
+
+    #[test]
+    fn parallel_pruning_preserves_the_earliest_equal_cost_candidate() {
+        let best = Some(Unsharing {
+            mix: NodeIndex::new(7),
+            cost: 4.0,
+            graph: DiGraph::new(),
+        });
+        assert!(can_improve(&best, 5.0, 4.0, NodeIndex::new(6)));
+        assert!(!can_improve(&best, 5.0, 4.0, NodeIndex::new(8)));
+        assert!(can_improve(&best, 5.0, 3.0, NodeIndex::new(8)));
+        assert!(!can_improve(&None, 5.0, 5.0, NodeIndex::new(6)));
+    }
 
     #[test]
     fn layered_search_matches_every_order_on_small_dags() {

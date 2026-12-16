@@ -296,27 +296,59 @@ pub fn multi_target_candidates(
         input_space,
         config.cost,
     )?;
-    let joint_exprs: Vec<_> = sequence.best_exprs.iter().map(ToString::to_string).collect();
-    let solo_exprs: Vec<_> = sequence.solo_exprs.iter().map(ToString::to_string).collect();
+    let joint_exprs: Vec<_> = sequence
+        .best_exprs
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let solo_exprs: Vec<_> = sequence
+        .solo_exprs
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let same_expressions = joint_exprs == solo_exprs;
-    let joint = build_multi_target_design(
-        MultiTargetStrategy::Joint,
-        target_concentrations,
-        joint_exprs,
-        &config.cost,
-    )?;
+    use fluido_types::parallelism::{batch_worker_limit, WorkerBudget};
+    let budget = WorkerBudget::new(batch_worker_limit(target_concentrations.len()));
+    let joint = || {
+        build_multi_target_design(
+            MultiTargetStrategy::Joint,
+            target_concentrations,
+            joint_exprs,
+            &config.cost,
+            &budget,
+        )
+    };
+    let merged = || {
+        build_multi_target_design(
+            MultiTargetStrategy::Merged,
+            target_concentrations,
+            solo_exprs,
+            &config.cost,
+            &budget,
+        )
+    };
+    if !same_expressions {
+        let slot = budget.claim(1);
+        if slot.count() != 0 {
+            return std::thread::scope(|scope| {
+                let worker = scope.spawn(move || {
+                    let _slot = slot;
+                    merged()
+                });
+                let joint = joint();
+                let merged = worker.join().expect("regularization worker panicked");
+                Ok(vec![joint?, merged?])
+            });
+        }
+    }
+    let joint = joint()?;
     let merged = if same_expressions {
         MultiTargetDesign {
             strategy: MultiTargetStrategy::Merged,
             ..joint.clone()
         }
     } else {
-        build_multi_target_design(
-            MultiTargetStrategy::Merged,
-            target_concentrations,
-            solo_exprs,
-            &config.cost,
-        )?
+        merged()?
     };
     Ok(vec![joint, merged])
 }
@@ -326,6 +358,7 @@ fn build_multi_target_design(
     target_concentrations: &[Concentration],
     mixer_exprs: Vec<String>,
     cost: &CostConfig,
+    budget: &fluido_types::parallelism::WorkerBudget,
 ) -> Result<MultiTargetDesign, FluidoError> {
     let exprs = mixer_exprs
         .iter()
@@ -336,12 +369,13 @@ fn build_multi_target_design(
     let graph = Graph::from_targets(&targets);
     let (graph_cost, mixes) = graph.price(cost);
     let mixer_graph_dot = graph.dot();
-    let regularized_dot = fluido_regularization::regularize_dot_with_config(
+    let regularized_dot = fluido_regularization::regularize_dot_with_budget(
         &mixer_graph_dot,
         fluido_regularization::RegularizationConfig {
             cost_params: *cost,
             ..Default::default()
         },
+        budget,
     )
     .map_err(|e| IRGenerationError::ParseError(e.to_string()))?;
     let regularized_cost = regularized_cost(&regularized_dot, cost)?;

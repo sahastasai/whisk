@@ -61,6 +61,17 @@ changes must preserve that problem definition.
   that set. Each transition adds one finished mix, allowing old layers
   to be released. Parallel dependency edges count separately in the
   open cut.
+- Independent trials and candidate scores may complete in any order.
+  Price, physical mixes where applicable, and the original index
+  determine the same winner as the serial order. Each storage
+  unsharing round commits at most one candidate from its fixed
+  input graph. Joint and merged regularization share one worker cap
+  within a query.
+- Changing the worker count preserves the numerical split-error
+  reports. Each Monte Carlo batch starts at the original seeded
+  generator state for its first sample. Accumulate results in
+  sample order. Exact corner enumeration still evaluates every
+  mask and reports the largest absolute error.
 - Rewrite limits, e-graph dumps, graph output, flat IR where supported,
   and the optional allocation path remain available. The split-error
   tools continue to evaluate the physically regularized graph under

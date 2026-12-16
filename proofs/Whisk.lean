@@ -209,6 +209,21 @@ theorem cut_update (waiting incoming outgoing openBefore : Nat)
     (before : openBefore = waiting + incoming) :
     openBefore - incoming + outgoing = waiting + outgoing := by omega
 
+/-- A stale incumbent may admit extra work, but a safe lower bound cannot
+    prune a cheaper candidate or an equal candidate earlier in source order. -/
+theorem parallel_prune_safe {lower actual incumbent position incumbentPosition : Nat}
+    (bound : lower ≤ actual)
+    (prune : incumbent < lower ∨ lower = incumbent ∧ incumbentPosition ≤ position) :
+    ¬ (actual < incumbent ∨ actual = incumbent ∧ position < incumbentPosition) := by
+  omega
+
+/-- Jumping to the beginning of a batch and drawing its prefix gives the
+    same additive generator state as visiting every earlier draw. -/
+theorem splitmix_batch_state (modulus seed increment skipped withinBatch : Nat) :
+    ((seed + increment * skipped) + increment * withinBatch) % modulus =
+      (seed + increment * (skipped + withinBatch)) % modulus := by
+  rw [Nat.mul_add, Nat.add_assoc]
+
 /-- A mix can only enable a later mix to which it supplies an input. -/
 theorem ready_unchanged_without_edge {Mix : Type} (finished : Mix → Prop)
     (feeds : Mix → Mix → Prop) (scheduled candidate : Mix)

@@ -9,7 +9,10 @@ mod split_error;
 mod storage;
 
 use dot_parser::{build_petgraph, parse_dot};
-use fluido_types::cost::CostConfig;
+use fluido_types::{
+    cost::CostConfig,
+    parallelism::{worker_limit, WorkerBudget},
+};
 use graph_transform::{apply_optimizations, export_dot_graph};
 use optimizer::analyze_graph;
 
@@ -72,6 +75,15 @@ pub fn regularize_dot_with_config(
     dot: &str,
     config: RegularizationConfig,
 ) -> Result<String, String> {
+    regularize_dot_with_budget(dot, config, &WorkerBudget::new(worker_limit(1)))
+}
+
+/// Regularize using spare slots in the caller's thread budget.
+pub fn regularize_dot_with_budget(
+    dot: &str,
+    config: RegularizationConfig,
+    budget: &WorkerBudget,
+) -> Result<String, String> {
     let dot_graph = parse_dot(dot)?;
     let graph = build_petgraph(&dot_graph);
     let report = analyze_graph(
@@ -83,7 +95,7 @@ pub fn regularize_dot_with_config(
 
     let mut optimized_graph = apply_optimizations(&graph, &report.decisions);
     if !config.match_paper {
-        storage::unshare_for_storage(&mut optimized_graph, &config.cost_params);
+        storage::unshare_for_storage(&mut optimized_graph, &config.cost_params, budget);
     }
 
     Ok(export_dot_graph(&optimized_graph))

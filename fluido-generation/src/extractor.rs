@@ -3,10 +3,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     collections::{HashSet, VecDeque},
     hash::{BuildHasher, RandomState},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::{ArithmeticAnalysis, MixLang};
-use fluido_types::{cost::CostConfig, fluid::Concentration};
+use fluido_types::{cost::CostConfig, fluid::Concentration, parallelism::batch_worker_limit};
 
 type EGraph = egg::EGraph<MixLang, ArithmeticAnalysis>;
 
@@ -52,6 +53,7 @@ pub struct MultiDesign {
 }
 
 struct Rotation {
+    start: usize,
     choices: Vec<FxHashMap<Id, usize>>,
     total: f64,
     mixes: u64,
@@ -74,7 +76,18 @@ struct PinnedSearch {
 
 impl Rotation {
     fn is_better_than(&self, other: &Self) -> bool {
-        self.total < other.total || (self.total == other.total && self.mixes < other.mixes)
+        // The sequential scan ignored unordered challengers. If the first trial
+        // itself was unordered it stayed selected and the caller rejected it.
+        match (self.total.is_nan(), other.total.is_nan()) {
+            (true, true) => self.start < other.start,
+            (true, false) => self.start == 0,
+            (false, true) => other.start != 0,
+            (false, false) => {
+                self.total < other.total
+                    || (self.total == other.total
+                        && (self.mixes, self.start) < (other.mixes, other.start))
+            }
+        }
     }
 }
 
@@ -291,19 +304,19 @@ impl GreedyDAGExtractor {
             })
             .collect::<Option<Vec<_>>>()?;
         let rotations = distinct_rotation_count(&roots);
-        let default_workers = if rotations >= 8 { 4 } else { 1 };
-        let max_workers = crate::env_usize("FLUIDO_JOBS")
-            .unwrap_or(default_workers)
-            .clamp(1, 4);
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |count| count.get())
-            .min(max_workers)
-            .min(rotations);
-        let best_rotation = |starts: std::ops::Range<usize>| -> Option<Rotation> {
+        let workers = batch_worker_limit(rotations).min(rotations);
+        let next = AtomicUsize::new(0);
+        let best_rotation = || -> Result<Option<Rotation>, ()> {
             let mut best: Option<Rotation> = None;
             let mut recent = VecDeque::new();
-            for start in starts {
-                let candidate = self.rotation(&graph, &roots, &standalone, start, &mut recent)?;
+            loop {
+                let start = next.fetch_add(1, Ordering::Relaxed);
+                if start >= rotations {
+                    break;
+                }
+                let candidate = self
+                    .rotation(&graph, &roots, &standalone, start, &mut recent)
+                    .ok_or(())?;
                 if best
                     .as_ref()
                     .map_or(true, |best| candidate.is_better_than(best))
@@ -311,25 +324,21 @@ impl GreedyDAGExtractor {
                     best = Some(candidate);
                 }
             }
-            best
+            Ok(best)
         };
         let best = if workers == 1 {
-            best_rotation(0..rotations)?
+            best_rotation().ok()??
         } else {
-            let batch = rotations.div_ceil(workers);
             std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..rotations)
-                    .step_by(batch)
-                    .map(|start| {
-                        let end = (start + batch).min(rotations);
-                        scope.spawn(move || best_rotation(start..end))
-                    })
-                    .collect();
+                let handles: Vec<_> = (1..workers).map(|_| scope.spawn(best_rotation)).collect();
+                let own = best_rotation();
                 let candidates = handles
                     .into_iter()
                     .map(|worker| worker.join().expect("extraction worker panicked"))
-                    .collect::<Option<Vec<_>>>()?;
-                candidates.into_iter().reduce(|best, candidate| {
+                    .chain(std::iter::once(own))
+                    .collect::<Result<Vec<_>, ()>>()
+                    .ok()?;
+                candidates.into_iter().flatten().reduce(|best, candidate| {
                     if candidate.is_better_than(&best) {
                         candidate
                     } else {
@@ -342,6 +351,7 @@ impl GreedyDAGExtractor {
             choices: per_target,
             total,
             mixes,
+            ..
         } = best;
         let exprs = roots
             .iter()
@@ -406,6 +416,7 @@ impl GreedyDAGExtractor {
         }
 
         Some(Rotation {
+            start,
             choices: per_target,
             total,
             mixes,

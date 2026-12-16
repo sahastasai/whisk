@@ -114,7 +114,8 @@ def main():
     parser.add_argument("optimized", type=Path)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--large", action="store_true")
-    parser.add_argument("--jobs", type=int, choices=range(2, 5), default=2)
+    parser.add_argument("--jobs", type=int, choices=range(2, 9), default=2)
+    parser.add_argument("--baseline-jobs", type=int, choices=range(1, 9), default=1)
     all_cases = CASES | LARGE_CASES | STRESS_CASES
     parser.add_argument("--case", choices=sorted(all_cases), action="append")
     config = parser.parse_args()
@@ -128,7 +129,9 @@ def main():
         for target in case.targets:
             command.extend(["--target-concentration", str(target / 256)])
         modes = {
-            "baseline": (config.baseline.resolve(), {"FLUIDO_JOBS": "1"}),
+            "baseline": (
+                config.baseline.resolve(), {"FLUIDO_JOBS": str(config.baseline_jobs)}
+            ),
             "direct": (config.optimized.resolve(), {"FLUIDO_JOBS": "1"}),
         }
         if len(case.targets) > 1:

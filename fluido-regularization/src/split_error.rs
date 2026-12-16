@@ -212,6 +212,54 @@ fn parse_kind(label: &str) -> Result<Kind, String> {
     Err(format!("unknown node label {label}"))
 }
 
+fn corner_max(
+    masks: std::ops::Range<usize>,
+    splits: &[usize],
+    epsilon: f64,
+    ideal: f64,
+    delta: &mut [f64],
+    mut value: impl FnMut(&[f64]) -> f64,
+) -> f64 {
+    let mut worst: f64 = 0.0;
+    for mask in masks {
+        for (i, &m) in splits.iter().enumerate() {
+            delta[m] = if mask >> i & 1 == 1 { epsilon } else { -epsilon };
+        }
+        worst = worst.max((value(delta) - ideal).abs());
+    }
+    worst
+}
+
+fn parallel_corners(
+    network: &Network,
+    target: usize,
+    splits: &[usize],
+    epsilon: f64,
+    ideal: f64,
+    workers: usize,
+) -> f64 {
+    let count = 1usize << splits.len();
+    let batch = count.div_ceil(workers);
+    let evaluate = |start: usize| {
+        let mut delta = vec![0.0; network.kind.len()];
+        let mut concentration = vec![0.0; network.kind.len()];
+        let mut volume = vec![0.0; network.source.len()];
+        corner_max(start..(start + batch).min(count), splits, epsilon, ideal, &mut delta, |delta| {
+            network.evaluate(delta, &mut concentration, &mut volume);
+            concentration[target]
+        })
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (batch..count)
+            .step_by(batch)
+            .map(|start| scope.spawn(move || evaluate(start)))
+            .collect();
+        others
+            .into_iter()
+            .fold(evaluate(0), |worst, worker| worst.max(worker.join().expect("split corner worker panicked")))
+    })
+}
+
 /// The effect of unbalanced splits, each off by at most `epsilon`, on every target of a mixer
 /// graph: its `output` nodes, or when it has none, its final mixes. Targets are listed in node
 /// order.
@@ -223,6 +271,7 @@ pub fn split_errors(graph: &DiGraph<Node, String>, epsilon: f64) -> Result<Vec<S
     let mut volume = vec![0.0; graph.edge_count()];
     network.evaluate(&delta, &mut concentration, &mut volume);
     let nominal = concentration.clone();
+    let workers = fluido_types::parallelism::worker_limit(4);
 
     let mut results = Vec::new();
     for target in network.targets() {
@@ -247,14 +296,11 @@ pub fn split_errors(graph: &DiGraph<Node, String>, epsilon: f64) -> Result<Vec<S
 
         let exact = splits.len() <= EXACT_SPLIT_LIMIT;
         let worst = if exact {
-            let mut worst: f64 = 0.0;
-            for mask in 0u64..(1 << splits.len()) {
-                for (i, &m) in splits.iter().enumerate() {
-                    delta[m] = if mask >> i & 1 == 1 { epsilon } else { -epsilon };
-                }
-                worst = worst.max((value(&delta) - ideal).abs());
+            if workers > 1 && splits.len() >= 13 {
+                parallel_corners(&network, target, &splits, epsilon, ideal, workers)
+            } else {
+                corner_max(0..1 << splits.len(), &splits, epsilon, ideal, &mut delta, value)
             }
-            worst
         } else {
             // From the corner the gradient points to, and its opposite, flip single splits while
             // that increases the error.
@@ -364,6 +410,131 @@ pub struct ExpectedSplitError {
     pub within: f64,
 }
 
+const SPLITMIX_STEP: u64 = 0x9e3779b97f4a7c15;
+
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(SPLITMIX_STEP);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^ (z >> 31)
+}
+
+struct SplitSamples<'a> {
+    network: &'a Network,
+    nominal: &'a [f64],
+    targets: &'a [usize],
+    mixes: &'a [usize],
+    bias: &'a [(f64, u32)],
+    weight: u64,
+    seed: u64,
+}
+
+struct SampleWorkspace {
+    delta: Vec<f64>,
+    concentration: Vec<f64>,
+    volume: Vec<f64>,
+    errors: Vec<f64>,
+}
+
+impl SplitSamples<'_> {
+    fn workspace(&self) -> SampleWorkspace {
+        let nodes = self.network.kind.len();
+        SampleWorkspace {
+            delta: vec![0.0; nodes],
+            concentration: vec![0.0; nodes],
+            volume: vec![0.0; self.network.source.len()],
+            errors: vec![0.0; self.targets.len()],
+        }
+    }
+
+    fn evaluate(
+        &self,
+        scratch: &mut SampleWorkspace,
+        range: std::ops::Range<usize>,
+        mut observe: impl FnMut(&[f64]),
+    ) {
+        // SplitMix advances once per mix. Jump to the exact serial state at the first sample.
+        let draws = (range.start as u64).wrapping_mul(self.mixes.len() as u64);
+        let mut state = self.seed.wrapping_add(SPLITMIX_STEP.wrapping_mul(draws));
+        for _ in range {
+            for &m in self.mixes {
+                let r = splitmix(&mut state);
+                let mut pick = (r >> 1) % self.weight;
+                let mut value = 0.0;
+                for &(v, w) in self.bias {
+                    if pick < u64::from(w) {
+                        value = v;
+                        break;
+                    }
+                    pick -= u64::from(w);
+                }
+                scratch.delta[m] = if r & 1 == 1 { value } else { -value };
+            }
+            self.network.evaluate(
+                &scratch.delta,
+                &mut scratch.concentration,
+                &mut scratch.volume,
+            );
+            for (error, &t) in scratch.errors.iter_mut().zip(self.targets) {
+                *error = (scratch.concentration[t] - self.nominal[t]).abs();
+            }
+            observe(&scratch.errors);
+        }
+    }
+
+    fn ordered_samples(&self, count: usize, workers: usize, mut observe: impl FnMut(&[f64])) {
+        let width = self.targets.len();
+        let batch_size = (4096 / width.max(1)).clamp(1, 128);
+        let batches = count.div_ceil(batch_size);
+        let workers = workers.min(batches);
+        let mut scratch = self.workspace();
+        if workers <= 1 || width == 0 {
+            self.evaluate(&mut scratch, 0..count, observe);
+            return;
+        }
+
+        let range = |batch: usize| {
+            let start = batch * batch_size;
+            start..start.saturating_add(batch_size).min(count)
+        };
+        std::thread::scope(|scope| {
+            let mut receivers = Vec::with_capacity(workers - 1);
+            for lane in 1..workers {
+                // One waiting batch per lane bounds how far evaluation runs ahead.
+                let (send, recv) = std::sync::mpsc::sync_channel(1);
+                receivers.push(recv);
+                scope.spawn(move || {
+                    let mut scratch = self.workspace();
+                    for batch in (lane..batches).step_by(workers) {
+                        let range = range(batch);
+                        let mut errors = Vec::with_capacity(range.len() * width);
+                        self.evaluate(&mut scratch, range, |sample| {
+                            errors.extend_from_slice(sample)
+                        });
+                        if send.send(errors).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            for batch in 0..batches {
+                let lane = batch % workers;
+                if lane == 0 {
+                    self.evaluate(&mut scratch, range(batch), &mut observe);
+                } else {
+                    let errors = receivers[lane - 1]
+                        .recv()
+                        .expect("split sample worker failed");
+                    for sample in errors.chunks_exact(width) {
+                        observe(sample);
+                    }
+                }
+            }
+        });
+    }
+}
+
 /// Monte Carlo: every split independently draws |delta| from `bias` (pairs of value and weight)
 /// and a random sign. Reports, per target (same order as `split_errors`), the mean absolute
 /// error and the fraction of `samples` runs within `tolerance`. Deterministic for a given `seed`.
@@ -376,49 +547,42 @@ pub fn expected_split_errors(
 ) -> Result<Vec<ExpectedSplitError>, String> {
     let network = Network::new(graph)?;
     let n = network.kind.len();
-    let mut delta = vec![0.0; n];
-    let mut concentration = vec![0.0; n];
-    let mut volume = vec![0.0; graph.edge_count()];
-    network.evaluate(&delta, &mut concentration, &mut volume);
-    let nominal = concentration.clone();
+    let mut nominal = vec![0.0; n];
+    network.evaluate(
+        &vec![0.0; n],
+        &mut nominal,
+        &mut vec![0.0; graph.edge_count()],
+    );
     let targets = network.targets();
-    let mixes: Vec<usize> = (0..n).filter(|&m| matches!(network.kind[m], Kind::Mix)).collect();
-    let total: u64 = bias.iter().map(|&(_, w)| w as u64).sum();
-
-    let mut state = seed;
-    let mut next = || {
-        // splitmix64
-        state = state.wrapping_add(0x9e3779b97f4a7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-        z ^ (z >> 31)
+    let mixes: Vec<usize> = (0..n)
+        .filter(|&m| matches!(network.kind[m], Kind::Mix))
+        .collect();
+    let expected = SplitSamples {
+        network: &network,
+        nominal: &nominal,
+        targets: &targets,
+        mixes: &mixes,
+        bias,
+        weight: bias.iter().map(|&(_, w)| u64::from(w)).sum(),
+        seed,
     };
+    let default = if samples.saturating_mul(n) >= 1_000_000 {
+        4
+    } else {
+        1
+    };
+    let workers = fluido_types::parallelism::worker_limit(default);
     let mut sum = vec![0.0; targets.len()];
     let mut within = vec![0usize; targets.len()];
-    for _ in 0..samples {
-        for &m in &mixes {
-            let r = next();
-            let mut pick = (r >> 1) % total;
-            let mut value = 0.0;
-            for &(v, w) in bias {
-                if pick < w as u64 {
-                    value = v;
-                    break;
-                }
-                pick -= w as u64;
-            }
-            delta[m] = if r & 1 == 1 { value } else { -value };
-        }
-        network.evaluate(&delta, &mut concentration, &mut volume);
-        for (i, &t) in targets.iter().enumerate() {
-            let e = (concentration[t] - nominal[t]).abs();
+    // Add samples in the original order, so worker count cannot change floating-point rounding.
+    expected.ordered_samples(samples, workers, |sample| {
+        for (i, &e) in sample.iter().enumerate() {
             sum[i] += e;
             if e < tolerance {
                 within[i] += 1;
             }
         }
-    }
+    });
     Ok(targets
         .iter()
         .enumerate()
@@ -469,6 +633,34 @@ mod tests {
     4 -> 0 [ label = "()"]
 }"#;
 
+    #[test]
+    fn sample_workers_preserve_draws_and_sample_order() {
+        let graph = build_petgraph(&parse_dot(CHAIN).unwrap());
+        let network = Network::new(&graph).unwrap();
+        let mut nominal = vec![0.0; graph.node_count()];
+        network.evaluate(
+            &vec![0.0; graph.node_count()],
+            &mut nominal,
+            &mut vec![0.0; graph.edge_count()],
+        );
+        let samples = SplitSamples {
+            network: &network,
+            nominal: &nominal,
+            targets: &network.targets(),
+            mixes: &[0, 1],
+            bias: &MEASURED_SPLIT_BIAS,
+            weight: MEASURED_SPLIT_BIAS.iter().map(|&(_, w)| u64::from(w)).sum(),
+            seed: u64::MAX - 3,
+        };
+        let mut serial = Vec::new();
+        let mut parallel = Vec::new();
+        // Cross several batches and leave a partial batch at the end.
+        samples.ordered_samples(773, 1, |row| serial.extend(row.iter().map(|e| e.to_bits())));
+        samples.ordered_samples(773, 4, |row| parallel.extend(row.iter().map(|e| e.to_bits())));
+        assert_eq!(serial.len(), 773);
+        assert_eq!(parallel, serial);
+    }
+
     /// mix(mix(R, B), B) = 1/4. The inner split sends 1 + delta of a unit droplet at 1/2 on, so
     /// the target is (1 + delta) / 2 / (2 + delta): worst at delta = -epsilon.
     #[test]
@@ -482,6 +674,18 @@ mod tests {
         assert!(e[0].exact);
         // d/d delta of (1 + delta) / (2 (2 + delta)) at 0 is 1/8.
         assert!((e[0].l1 - 0.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parallel_corners_match_serial_extremum() {
+        let graph = build_petgraph(&parse_dot(CHAIN).unwrap());
+        let network = Network::new(&graph).unwrap();
+        let target = network.targets()[0];
+        let serial = &split_errors(&graph, 0.05).unwrap()[0];
+        let parallel = parallel_corners(
+            &network, target, &network.splits_of(target), 0.05, serial.concentration, 4,
+        );
+        assert_eq!(parallel.to_bits(), serial.worst.to_bits());
     }
 
     /// Explicit outputs: mix(R, B) feeds output 1/2 and mix(., B) feeds output 1/4. The shared
