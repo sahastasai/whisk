@@ -16,7 +16,55 @@ python3 docs/src/benchmark.py \
   /tmp/whisk-before/target/release/fluido target/release/fluido
 ```
 
-## Current results
+## Larger workloads
+
+All runs use a 512 MiB address-space cap. This table separates the
+initial published 1:1 revision, the previous optimized release, and
+the new batch and storage changes. The new times are medians of
+three full runs per worker setting. The preceding-pass column is
+one paired serial run per workload. The initial revision was timed
+to 45 seconds for the eight-distinct and 64-identical cases.
+
+| Workload | Initial `449ab6c` | Before batch changes | Now, 1 worker | Now, up to 4 workers | Now, maximum RSS | Regularized mixes / storage |
+|---|---:|---:|---:|---:|---:|---:|
+| 8 distinct targets | >45 s | 10.100 s | 2.705 s | 1.231 s | 17.3 MiB | 27 / 5 |
+| 16 distinct targets | | 17.490 s | 7.684 s | 3.819 s | 18.1 MiB | 45 / 8 |
+| 64 identical outputs | >45 s | 35.180 s | 0.045 s | 0.045 s | 13.0 MiB | 32 / 0 |
+| 48 periodic outputs | | 34.218 s | 0.058 s | 0.061 s | 13.0 MiB | 28 / 0 |
+
+Blank cells are unmeasured. The two initial timeouts had peaked at
+17.1 and 17.6 MiB RSS at cutoff. These timings measure the published
+branch after it fixed the volume blow-up. The earlier 256 GB incident
+was reported in the recording with no recoverable benchmark setup.
+
+For all four cases, the output concentrations and full regularized
+cost tuples matched the preceding optimized release. The 64-output
+case still requires 32 mixes. The speedup comes from running one
+distinct search trial and repricing fixed graphs, not from losing
+any of the 64 outputs. The wide distinct workload still performs
+more genuine search. In a separate 16-target diagnostic run, 2.84 s
+was extraction and about 1.34 s was regularization.
+
+Two additional stress queries were run on the final revision with
+up to four workers and the same limit. The 32-distinct-target query
+finished in **11.051 s** at **13.9 MiB** peak RSS. Its regularized
+graph used 72 mixes, 27 reactant dispenses, and 14 storage units.
+The 256-identical-output query finished in **0.214 s** at **12.9 MiB**,
+with 128 mixes and zero storage. The checker evaluated every
+returned expression and verified the target count and concentration.
+These two cases are selectable with `--case` and have final-revision
+measurements only.
+
+```sh
+git worktree add --detach /tmp/whisk-pre-batch b4535d2
+(cd /tmp/whisk-pre-batch && cargo build --locked --release -p fluido)
+cargo build --locked --release -p fluido
+python3 docs/src/benchmark.py \
+  /tmp/whisk-pre-batch/target/release/fluido target/release/fluido \
+  --large --jobs 4 --runs 1
+```
+
+## Second optimization pass
 
 The same AMD Ryzen 7 PRO 4750U and 512 MiB process limit were used for
 the second optimization pass. The previous column is the first

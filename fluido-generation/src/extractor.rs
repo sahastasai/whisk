@@ -57,6 +57,15 @@ struct Rotation {
     mixes: u64,
 }
 
+/// A periodic sequence of target requests has only this many different rotations.
+/// Count every request in each trial, including identical roots.
+fn distinct_rotation_count(roots: &[Id]) -> usize {
+    let n = roots.len();
+    (1..n)
+        .find(|&period| n % period == 0 && roots[period..] == roots[..n - period])
+        .unwrap_or(n)
+}
+
 struct PinnedSearch {
     root: Id,
     base: Base,
@@ -281,11 +290,15 @@ impl GreedyDAGExtractor {
                 Some(expr)
             })
             .collect::<Option<Vec<_>>>()?;
-        let max_workers = crate::env_usize("FLUIDO_JOBS").unwrap_or(1).clamp(1, 4);
+        let rotations = distinct_rotation_count(&roots);
+        let default_workers = if rotations >= 8 { 4 } else { 1 };
+        let max_workers = crate::env_usize("FLUIDO_JOBS")
+            .unwrap_or(default_workers)
+            .clamp(1, 4);
         let workers = std::thread::available_parallelism()
             .map_or(1, |count| count.get())
             .min(max_workers)
-            .min(roots.len());
+            .min(rotations);
         let best_rotation = |starts: std::ops::Range<usize>| -> Option<Rotation> {
             let mut best: Option<Rotation> = None;
             let mut recent = VecDeque::new();
@@ -301,14 +314,14 @@ impl GreedyDAGExtractor {
             best
         };
         let best = if workers == 1 {
-            best_rotation(0..roots.len())?
+            best_rotation(0..rotations)?
         } else {
-            let batch = roots.len().div_ceil(workers);
+            let batch = rotations.div_ceil(workers);
             std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..roots.len())
+                let handles: Vec<_> = (0..rotations)
                     .step_by(batch)
                     .map(|start| {
-                        let end = (start + batch).min(roots.len());
+                        let end = (start + batch).min(rotations);
                         scope.spawn(move || best_rotation(start..end))
                     })
                     .collect();
@@ -406,6 +419,23 @@ impl GreedyDAGExtractor {
         base: Base,
         recent: &mut VecDeque<PinnedSearch>,
     ) -> Option<Solution> {
+        if base.choices.contains_key(&root) {
+            // A pinned root's entire selected sub-DAG is fixed. Price one more physical
+            // request and return its closure. Re-solving unrelated classes cannot change it.
+            let mut roots = base.roots.clone();
+            roots.push(root);
+            let mut scratch = PricingScratch::default();
+            let empty = FxHashMap::default();
+            let (total, mixes) =
+                self.price_with_scratch(graph, &roots, &base.choices, &empty, &mut scratch);
+            scratch.visit(graph, &[root], &base.choices, &empty);
+            let choices = scratch.order.into_iter().collect();
+            return Some(Solution {
+                choices,
+                total: total - base.total,
+                mixes: mixes - base.mixes,
+            });
+        }
         // Keep root occurrences and their order, since both can affect physical demand
         // and the order of floating-point sums. Match the entire choice map.
         if let Some(hit) = recent.iter().find(|entry| {
@@ -825,6 +855,25 @@ fn build_expression(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_requests_keep_every_distinct_cyclic_order() {
+        for roots in [
+            vec![],
+            vec![0],
+            vec![0, 0, 0],
+            vec![0, 1, 0, 1, 0, 1],
+            vec![0, 0, 1, 0, 0, 1],
+            vec![0, 1, 0, 0, 1],
+        ] {
+            let roots: Vec<_> = roots.into_iter().map(Id::from).collect();
+            let rotation = |start| [&roots[start..], &roots[..start]].concat();
+            let all: FxHashSet<_> = (0..roots.len()).map(rotation).collect();
+            let kept: FxHashSet<_> = (0..distinct_rotation_count(&roots)).map(rotation).collect();
+            assert_eq!(kept, all);
+            assert_eq!(kept.len(), distinct_rotation_count(&roots));
+        }
+    }
 
     #[test]
     fn grid_extracts_every_tick_from_stock_and_buffer() {

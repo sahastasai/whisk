@@ -57,7 +57,7 @@ operation. Report end-to-end time, peak memory, and mixer cost
 together. A faster search is useful only when the resulting plan
 still answers the requested physical problem.
 
-[Benchmark procedure](benchmarks.md)
+[Contract](contract.md) · [Benchmark procedure](benchmarks.md)
 
 ## Extend the model deliberately
 

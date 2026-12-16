@@ -33,6 +33,16 @@ CASES = {
     "Mixes cost zero": Case((128, 128), options=("--mixing-unit-cost", "0")),
     "Unavailable target": Case((1,), inputs=(0,), feasible=False),
 }
+LARGE_CASES = {
+    "Eight distinct": Case((5, 11, 31, 47, 65, 95, 123, 191)),
+    "Sixteen distinct": Case((5, 11, 17, 23, 31, 47, 61, 65, 77, 95, 109, 123, 143, 171, 191, 229)),
+    "64 identical": Case((128,) * 64),
+    "48 periodic": Case((64, 128, 128) * 16),
+}
+STRESS_CASES = {
+    "32 distinct": Case(tuple(8 * k + 1 for k in range(32))),
+    "256 identical": Case((128,) * 256),
+}
 MEMORY_LIMIT = 512 * 1024 * 1024
 
 
@@ -103,25 +113,33 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("optimized", type=Path)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--large", action="store_true")
+    parser.add_argument("--jobs", type=int, choices=range(2, 5), default=2)
+    all_cases = CASES | LARGE_CASES | STRESS_CASES
+    parser.add_argument("--case", choices=sorted(all_cases), action="append")
     config = parser.parse_args()
     if config.runs < 1:
         parser.error("--runs must be positive")
-    for name in config.case or CASES:
-        case = CASES[name]
+    for name in config.case or (LARGE_CASES if config.large else CASES):
+        case = all_cases[name]
         command = ["--time-limit", "10", *case.options]
         for source in case.inputs:
             command.extend(["--input-space", str(source / 256)])
         for target in case.targets:
             command.extend(["--target-concentration", str(target / 256)])
         modes = {
-            "baseline": (config.baseline.resolve(), {}),
-            "direct": (config.optimized.resolve(), {}),
+            "baseline": (config.baseline.resolve(), {"FLUIDO_JOBS": "1"}),
+            "direct": (config.optimized.resolve(), {"FLUIDO_JOBS": "1"}),
         }
         if len(case.targets) > 1:
             modes.update({
-                "direct/2 jobs": (config.optimized.resolve(), {"FLUIDO_JOBS": "2"}),
-                "direct/cold": (config.optimized.resolve(), {"FLUIDO_PRICE_CACHE": "0"}),
+                f"direct/{config.jobs} jobs": (
+                    config.optimized.resolve(), {"FLUIDO_JOBS": str(config.jobs)}
+                ),
+                "direct/cold": (
+                    config.optimized.resolve(),
+                    {"FLUIDO_JOBS": "1", "FLUIDO_PRICE_CACHE": "0"},
+                ),
             })
         results = {mode: [] for mode in modes}
         for _ in range(config.runs):

@@ -183,6 +183,7 @@ fn generate_interference_graph(
 }
 
 /// One target of a multi-target design.
+#[derive(Clone)]
 pub struct TargetOutput {
     pub concentration: Concentration,
     /// The target's expression; subexpressions it shares with other targets are spelled out in
@@ -235,6 +236,7 @@ pub fn regularized_cost(dot: &str, cost: &CostConfig) -> Result<GraphCost, Fluid
 }
 
 /// A single mixer graph that produces several target concentrations.
+#[derive(Clone)]
 pub struct MultiTargetDesign {
     pub strategy: MultiTargetStrategy,
     pub outputs: Vec<TargetOutput>,
@@ -294,16 +296,29 @@ pub fn multi_target_candidates(
         input_space,
         config.cost,
     )?;
-    [
-        (MultiTargetStrategy::Joint, &sequence.best_exprs),
-        (MultiTargetStrategy::Merged, &sequence.solo_exprs),
-    ]
-    .into_iter()
-    .map(|(strategy, exprs)| {
-        let mixer_exprs: Vec<String> = exprs.iter().map(|e| format!("{e}")).collect();
-        build_multi_target_design(strategy, target_concentrations, mixer_exprs, &config.cost)
-    })
-    .collect()
+    let joint_exprs: Vec<_> = sequence.best_exprs.iter().map(ToString::to_string).collect();
+    let solo_exprs: Vec<_> = sequence.solo_exprs.iter().map(ToString::to_string).collect();
+    let same_expressions = joint_exprs == solo_exprs;
+    let joint = build_multi_target_design(
+        MultiTargetStrategy::Joint,
+        target_concentrations,
+        joint_exprs,
+        &config.cost,
+    )?;
+    let merged = if same_expressions {
+        MultiTargetDesign {
+            strategy: MultiTargetStrategy::Merged,
+            ..joint.clone()
+        }
+    } else {
+        build_multi_target_design(
+            MultiTargetStrategy::Merged,
+            target_concentrations,
+            solo_exprs,
+            &config.cost,
+        )?
+    };
+    Ok(vec![joint, merged])
 }
 
 fn build_multi_target_design(

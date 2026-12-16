@@ -46,10 +46,11 @@ the resulting mix, pure-reactant, and storage counts with the requested weights.
 The flags are `--mixing-unit-cost`, `--reactant-cost`, and
 `--storage-unit-cost`. Use nonnegative weights.
 
-Start with the default of one extraction worker. `FLUIDO_JOBS=2` lets
-independent target-order trials run concurrently when at least two CPUs are
-available. Extra workers help multi-target searches when enough CPU is free.
-The setting is capped at four and shares one graph across workers.
+Whisk uses one extraction worker by default for fewer than eight distinct
+target-order trials and up to four for larger batches. Set `FLUIDO_JOBS=1`
+for serial runs or `FLUIDO_JOBS=2` to try two workers. The limit is also
+bounded by the number of trials and available CPUs. Workers share one
+graph and keep separate pricing workspaces.
 
 ## Inspect the original rewrite search
 

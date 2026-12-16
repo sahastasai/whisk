@@ -4,22 +4,30 @@
 
 ## Why the search became slow
 
-The earliest search asked a general-purpose rewrite engine to discover
-a finite arithmetic table. Every perturbation revisited combinations
-of concentrations, and the runner built temporary match lists and
-symbolic arithmetic terms before deduplicating alternatives. Earlier
-versions also varied volume inside the graph. The same concentration
-could then occur at many volume scales. That multiplied the search
-space, which is where the historical memory problem came from.
+The December 15 recording describes an earlier cloud run that failed
+at roughly 256 GB and a newer version that avoided that failure. The
+speaker's explanation was that the e-graph kept too many alternatives
+in RAM. The recording gives neither the failing commit nor a query and
+measurement trace, so the memory figure is historical evidence rather
+than a benchmark result.
 
-The published 1:1 baseline fixed volume and folded arithmetic. It
-still found the table by repeating rule matches, and extraction then
-became the main expense for several targets. Each target-order trial
-selected and repriced many candidate subgraphs. The important division
-is between discovering which mixes are possible and selecting which
-ones should actually run. The first has a closed form. The second
-still needs a cost-aware search when stock costs or cross-target
-sharing matter.
+The early public source shows the mechanism. It seeded the target with
+a huge modeled volume and expanded a fluid by halving that volume again.
+The same concentrations could appear at many volume scales. At each
+scale, the nudge rules generated both mix alternatives and symbolic
+arithmetic. Equivalent expressions still need candidate nodes,
+classes, parent links, and memo entries until the engine folds or
+deduplicates them. The configured node limit was far beyond practical
+memory. A time limit limits elapsed search, and a large rewrite batch
+can still allocate many candidates before control returns to the runner.
+
+The published 1:1 baseline, `449ab6c`, had already fixed volume at one
+unit and folded arithmetic into literals. The direct grid takes the
+next step. A fixed 1:1 model needs a finite arithmetic table, so Whisk
+constructs the table directly. The optimizer still selects a low-cost
+physical design from the admissible choices.
+
+[Early volume-bearing generator](https://github.com/ucr-riple/whisk/blob/672f79f/fluido-generation/src/lib.rs) · [Published 1:1 baseline](https://github.com/ucr-riple/whisk/blob/449ab6c/fluido-generation/src/lib.rs)
 
 ## Start with one target
 
@@ -110,4 +118,26 @@ and physical metrics can vary on unmeasured cases. The equivalence test
 covers candidate generation. It is separate from testing selected plans,
 which checks target concentrations, available input leaves, and costs.
 
-[Measure the complete CLI](benchmarks.md).
+## Reuse work across large requests
+
+Every output remains a physical demand. A repeated sequence can still
+produce identical cyclic trials. For 64 copies of the same target,
+each possible starting position gives the same trial. Whisk runs that
+trial once and still asks it for all 64 droplets. If a target is
+already inside a pinned subgraph, the search cannot change that
+target's chosen producers. Whisk charges one more output on the fixed
+graph directly, including a new physical instance whenever required.
+Identical joint and merged expressions also share one regularization
+calculation. The public API continues to return both candidate records.
+
+Storage optimization works at another level. It explores the sets of
+mixes that could already have run. Different schedules reaching the
+same set can leave different historical peak storage, so Whisk keeps
+the smallest peak per set. Which mix is ready and how many droplets
+are open depend only on the set. The new solver updates both from the
+mix it just ran and keeps two adjacent layers. The previous solver
+scanned the graph again for each state and retained all past layers.
+The total state limit and exact-versus-achievable-bound reporting
+still apply.
+
+[Measure the complete CLI](benchmarks.md) · [Read the contract](contract.md)

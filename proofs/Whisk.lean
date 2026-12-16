@@ -193,6 +193,36 @@ theorem exact_memo_hit {Key Value : Type} (compute : Key → Value)
     (stored : value = compute saved) (same : saved = requested) :
     value = compute requested := by simpa [same] using stored
 
+/-- A periodic request has the same ordered targets at starts one period apart. -/
+theorem periodic_trial {Target : Type} (request : Nat → Target) {period : Nat}
+    (periodic : ∀ index, request (index + period) = request index)
+    (start position : Nat) :
+    request (start + period + position) = request (start + position) := by
+  simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using periodic (start + position)
+
+/-- Taking the best peak to a finished-set state is compatible with extending that state. -/
+theorem best_prefix_suffices (first second held : Nat) :
+    max (min first second) held = min (max first held) (max second held) := by omega
+
+/-- Update the open cut by consuming the inputs of a mix and adding its outputs. -/
+theorem cut_update (waiting incoming outgoing openBefore : Nat)
+    (before : openBefore = waiting + incoming) :
+    openBefore - incoming + outgoing = waiting + outgoing := by omega
+
+/-- A mix can only enable a later mix to which it supplies an input. -/
+theorem ready_unchanged_without_edge {Mix : Type} (finished : Mix → Prop)
+    (feeds : Mix → Mix → Prop) (scheduled candidate : Mix)
+    (unrelated : ¬ feeds scheduled candidate) :
+    (∀ dependency, feeds dependency candidate → finished dependency ∨ dependency = scheduled) ↔
+    (∀ dependency, feeds dependency candidate → finished dependency) := by
+  constructor
+  · intro ready dependency isInput
+    rcases ready dependency isInput with done | same
+    · exact done
+    · exact False.elim (unrelated (same ▸ isInput))
+  · intro ready dependency isInput
+    exact Or.inl (ready dependency isInput)
+
 #print axioms reachable_stride
 #print axioms chain_total
 #print axioms chain_exact

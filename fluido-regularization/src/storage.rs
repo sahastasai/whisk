@@ -279,50 +279,90 @@ fn exact_minimum(dag: &MixDag) -> Option<usize> {
         }
     }
     let full = if n == 64 { u64::MAX } else { (1u64 << n) - 1 };
-    // Droplets leaving state S that are still waiting for a consumer outside S.
-    let open = |s: u64| -> usize {
-        (0..n)
-            .filter(|&p| s >> p & 1 == 1)
-            .map(|p| dag.consumers[p].iter().filter(|&&c| s >> c & 1 == 0).count())
-            .sum()
-    };
+    #[derive(Clone, Copy)]
+    struct State {
+        peak: usize,
+        open: usize,
+        ready: u64,
+    }
 
-    let mut best: HashMap<u64, usize> = HashMap::from([(0, 0)]);
-    let mut frontier = vec![0u64];
+    let ready = (0..n)
+        .filter(|&m| needs[m] == 0)
+        .fold(0, |mask, m| mask | 1 << m);
+    let mut frontier = HashMap::from([(
+        0,
+        State {
+            peak: 0,
+            open: 0,
+            ready,
+        },
+    )]);
+    let mut next: HashMap<u64, State> = HashMap::new();
     let mut reached = 1;
     while !frontier.is_empty() {
-        let mut next: HashMap<u64, usize> = HashMap::new();
-        for &s in &frontier {
-            let (so_far, open_s) = (best[&s], open(s));
-            for k in 0..n {
-                if s >> k & 1 == 1 || needs[k] & !s != 0 {
-                    continue;
+        for (&finished, state) in &frontier {
+            if finished == full {
+                return Some(state.peak);
+            }
+            let mut ready = state.ready;
+            while ready != 0 {
+                let mix = ready.trailing_zeros() as usize;
+                let bit = 1 << mix;
+                ready &= !bit;
+                let scheduled = finished | bit;
+                // Remove this mix's incoming droplets from storage for the current
+                // step. Its outgoing droplets enter the open cut after it runs.
+                let held = state.open - dag.inputs[mix].len();
+                let peak = state.peak.max(held);
+                match next.entry(scheduled) {
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        // Open droplets and ready mixes depend only on the finished set.
+                        let next_state = entry.get_mut();
+                        next_state.peak = next_state.peak.min(peak);
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        if reached == EXACT_STATE_LIMIT {
+                            return None;
+                        }
+                        reached += 1;
+                        let mut next_ready = state.ready & !bit;
+                        for &consumer in &dag.consumers[mix] {
+                            if needs[consumer] & !scheduled == 0 {
+                                next_ready |= 1 << consumer;
+                            }
+                        }
+                        entry.insert(State {
+                            peak,
+                            open: held + dag.consumers[mix].len(),
+                            ready: next_ready,
+                        });
+                    }
                 }
-                // Every input of k is in S, so its droplets are the ones not held during k.
-                let held = open_s - dag.inputs[k].len();
-                let cost = so_far.max(held);
-                let t = s | 1 << k;
-                let entry = next.entry(t).or_insert(usize::MAX);
-                *entry = (*entry).min(cost);
             }
         }
-        reached += next.len();
-        if reached > EXACT_STATE_LIMIT {
-            return None;
-        }
-        frontier = next.keys().copied().collect();
-        frontier.sort();
-        best.extend(next);
+        std::mem::swap(&mut frontier, &mut next);
+        next.clear();
     }
-    best.get(&full).copied()
+    None
+}
+
+fn bounds_for(dag: &MixDag, lower: usize) -> StorageBounds {
+    let upper = upper_bound(dag);
+    let exact = if lower == upper {
+        Some(lower)
+    } else {
+        exact_minimum(dag)
+    };
+    StorageBounds {
+        lower,
+        upper,
+        exact,
+    }
 }
 
 pub fn storage_bounds(graph: &DiGraph<Node, String>) -> StorageBounds {
     let dag = MixDag::new(graph);
-    let lower = lower_bound(&dag);
-    let upper = upper_bound(&dag);
-    let exact = if lower == upper { Some(lower) } else { exact_minimum(&dag) };
-    StorageBounds { lower, upper, exact }
+    bounds_for(&dag, lower_bound(&dag))
 }
 
 /// Whether a leaf label is the pure reactant (concentration 1.0). Labels look like
@@ -398,10 +438,9 @@ pub fn unshare_for_storage(graph: &mut DiGraph<Node, String>, params: &CostConfi
     if params.storage_unit_cost <= 0.0 {
         return; // Storage is free: un-sharing only adds mixes and reactants.
     }
+    let (mixes, reactants) = mix_and_reactant_counts(graph);
+    let mut current = total_cost(params, mixes, reactants, storage_bounds(graph).measure());
     loop {
-        let (mixes, reactants) = mix_and_reactant_counts(graph);
-        let current = total_cost(params, mixes, reactants, storage_bounds(graph).measure());
-
         let mut shared: Vec<NodeIndex> = graph
             .node_indices()
             .filter(|&n| {
@@ -421,16 +460,20 @@ pub fn unshare_for_storage(graph: &mut DiGraph<Node, String>, params: &CostConfi
             let (m, r) = mix_and_reactant_counts(&candidate);
             let dag = MixDag::new(&candidate);
             let threshold = best.as_ref().map_or(current, |(cost, _)| *cost);
-            if total_cost(params, m, r, lower_bound(&dag)) >= threshold {
+            let lower = lower_bound(&dag);
+            if total_cost(params, m, r, lower) >= threshold {
                 continue;
             }
-            let cost = total_cost(params, m, r, storage_bounds(&candidate).measure());
+            let cost = total_cost(params, m, r, bounds_for(&dag, lower).measure());
             if cost < threshold {
                 best = Some((cost, candidate));
             }
         }
         match best {
-            Some((_, better)) => *graph = better,
+            Some((cost, better)) => {
+                current = cost;
+                *graph = better;
+            }
             None => return,
         }
     }
@@ -440,6 +483,53 @@ pub fn unshare_for_storage(graph: &mut DiGraph<Node, String>, params: &CostConfi
 mod tests {
     use super::*;
     use crate::dot_parser::{build_petgraph, parse_dot};
+
+    #[test]
+    fn layered_search_matches_every_order_on_small_dags() {
+        fn minimum_by_orders(dag: &MixDag, order: &mut Vec<usize>) -> usize {
+            if order.len() == dag.len() {
+                return dag.peak(order);
+            }
+            let mut minimum = usize::MAX;
+            for mix in 0..dag.len() {
+                if !order.contains(&mix) && dag.inputs[mix].iter().all(|p| order.contains(p)) {
+                    order.push(mix);
+                    minimum = minimum.min(minimum_by_orders(dag, order));
+                    order.pop();
+                }
+            }
+            minimum
+        }
+
+        let mut seed = 0x5a3c_12d4_u32;
+        for n in 0..=7 {
+            for _ in 0..12 {
+                let mut inputs = vec![Vec::new(); n];
+                let mut consumers = vec![Vec::new(); n];
+                for (source, outputs) in consumers.iter_mut().enumerate() {
+                    for (target, incoming) in inputs.iter_mut().enumerate().skip(source + 1) {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        let multiplicity = (seed >> 28 == 0) as usize + (seed >> 30 == 0) as usize;
+                        for _ in 0..multiplicity {
+                            incoming.push(source);
+                            outputs.push(target);
+                        }
+                    }
+                }
+                let sinks = (0..n).filter(|&mix| consumers[mix].is_empty()).collect();
+                let dag = MixDag {
+                    mixes: (0..n).map(NodeIndex::new).collect(),
+                    inputs,
+                    consumers,
+                    sinks,
+                };
+                assert_eq!(
+                    exact_minimum(&dag),
+                    Some(minimum_by_orders(&dag, &mut Vec::new()))
+                );
+            }
+        }
+    }
 
     fn graph(dot: &str) -> DiGraph<Node, String> {
         build_petgraph(&parse_dot(dot).unwrap())

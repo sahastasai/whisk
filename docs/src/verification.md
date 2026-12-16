@@ -28,6 +28,10 @@ droplets, so three uses require a second physical mix.
 - Increasing uses cannot decrease `ceil(uses / 2)`. With a retained first
   child and a new parent mix, one extra mix gives a lower bound on the
   candidate. An exact memo key returns the value of recomputing that key.
+- A periodic request has identical orders one period apart. For storage,
+  the smallest prefix peak suffices, advancing a mix changes the open
+  cut by its incoming and outgoing droplets, and an unrelated mix
+  cannot enable a consumer.
 
 ## Connect the model to the implementation
 
@@ -35,7 +39,9 @@ The Rust tests independently evaluate the certified branch at every tick
 and compare the direct grid's ordered pair projection with saturation from
 the rewrite rules. The workspace suite checks multi-target and repeated-target
 sharing, unavailable inputs, storage, graph regularization, and split-error
-behavior. The benchmark evaluates the ideal concentration of each returned
+behavior. The storage test enumerates all topological orders on small DAGs,
+including graphs with parallel edges, and compares the optimum with the
+layered solver. The benchmark evaluates the ideal concentration of each returned
 plan and compares the costs against the preceding implementation.
 
 The Lean file models the arithmetic, chain construction, and supporting

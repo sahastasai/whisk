@@ -8,7 +8,8 @@
     - [Run a dilution](usage.md)
 - [Follow a dilution through the compiler](pipeline.md)
 - [From a target to a search](optimization.md)
-- [What the proof covers](verification.md)
+- [The Whisk contract](contract.md)
+    - [What the proof covers](verification.md)
     - [Measure speed and memory](benchmarks.md)
 - [Make your first change](contributing.md)
 

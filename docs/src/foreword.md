@@ -19,4 +19,5 @@ evidence establishes about the result.
 | Trace a request into the code | [Follow a dilution through the compiler](pipeline.md) |
 | Follow the solver and its design decisions | [From a target to a search](optimization.md) |
 | Make and verify a change | [Contributor workflow](contributing.md) |
+| See what a change must preserve | [The Whisk contract](contract.md) |
 | Separate proofs from measurements | [What the proof covers](verification.md) and [measurements](benchmarks.md) |
