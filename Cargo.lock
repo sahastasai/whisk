@@ -397,6 +397,7 @@ dependencies = [
  "anyhow",
  "egg",
  "fluido-types",
+ "rustc-hash",
 ]
 
 [[package]]

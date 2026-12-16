@@ -7,6 +7,7 @@ use fluido_types::{
 use std::{collections::HashSet, time::Duration};
 
 mod extractor;
+mod grid;
 use extractor::GreedyDAGExtractor;
 
 define_language! {
@@ -417,14 +418,6 @@ pub fn saturate_multi_with_cost(
         return Err(unreachable());
     }
 
-    // Each target's own best design on the same e-graph, for the merged alternative (see
-    // `MultiSequence::solo_exprs`). Every target has one: the joint design found one for each.
-    let extractor = GreedyDAGExtractor::new(concentrations(input_space), cost);
-    let solo_exprs = targets
-        .iter()
-        .map(|&t| extractor.find_best(&egraph, t).ok_or_else(unreachable).map(|(e, _)| e))
-        .collect::<Result<Vec<_>, _>>()?;
-
     let normalize = |exprs: &[RecExpr<MixLang>]| {
         exprs
             .iter()
@@ -436,7 +429,7 @@ pub fn saturate_multi_with_cost(
             .collect::<Result<Vec<_>, _>>()
     };
     let best_exprs = normalize(&design.exprs)?;
-    let solo_exprs = normalize(&solo_exprs)?;
+    let solo_exprs = normalize(&design.solo_exprs)?;
     for (target, expr) in target_concentrations.iter().zip(&best_exprs) {
         println!("{target}: {expr}");
     }
@@ -477,6 +470,28 @@ fn concentrations(input_space: &[Fluid]) -> HashSet<Concentration> {
 /// Saturates one e-graph seeded with every target concentration and returns it with each
 /// target's e-class, in the order given.
 fn saturate_targets(
+    target_concentrations: &[Concentration],
+    time_limit: u64,
+) -> Result<(EGraph<MixLang, ArithmeticAnalysis>, Vec<Id>), MixerGenerationError> {
+    // Keep the iteration-based runner for callers inspecting partial saturation or DOT output.
+    if time_limit > 0
+        && target_concentrations.iter().all(Concentration::valid)
+        && [
+            "FLUIDO_LEGACY_SATURATION",
+            "FLUIDO_NODE_LIMIT",
+            "FLUIDO_ITER_LIMIT",
+            "FLUIDO_TIME_LIMIT",
+            "FLUIDO_DUMP_EGRAPH",
+        ]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none())
+    {
+        return Ok(grid::build(target_concentrations));
+    }
+    saturate_with_rewrites(target_concentrations, time_limit)
+}
+
+fn saturate_with_rewrites(
     target_concentrations: &[Concentration],
     time_limit: u64,
 ) -> Result<(EGraph<MixLang, ArithmeticAnalysis>, Vec<Id>), MixerGenerationError> {
@@ -554,6 +569,40 @@ pub fn leaf_concentrations(expr: &RecExpr<MixLang>) -> Vec<LimitedFloat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn direct_grid_matches_saturated_mix_projection() {
+        fn pairs(graph: &EGraph<MixLang, ArithmeticAnalysis>) -> BTreeSet<(i64, i64, i64)> {
+            let tick = |id: Id| match &graph[id].data {
+                ArithmeticAnalysisPayload::Fluid(fluid) => fluid.concentration().wrapped,
+                other => panic!("expected a fluid class, got {other:?}"),
+            };
+            graph
+                .classes()
+                .flat_map(|class| {
+                    class.nodes.iter().filter_map(move |node| match node {
+                        MixLang::Mix([left, right]) => {
+                            Some((tick(class.id), tick(*left), tick(*right)))
+                        }
+                        _ => None,
+                    })
+                })
+                .collect()
+        }
+        for targets in [vec![0.0, 1.0, 1.0], vec![1.0 / 256.0], vec![0.5, 1.0, 0.75]] {
+            let targets: Vec<_> = targets.into_iter().map(Concentration::from).collect();
+            let (grid, roots) = grid::build(&targets);
+            let (rewrites, _) = saturate_with_rewrites(&targets, 30).unwrap();
+            assert_eq!(pairs(&grid), pairs(&rewrites));
+            for (target, root) in targets.iter().zip(roots) {
+                assert_eq!(
+                    grid[root].data,
+                    ArithmeticAnalysisPayload::Fluid(Fluid::new(target.clone(), 1.0.into()))
+                );
+            }
+        }
+    }
 
     /// Compares the joint design with extracting each target alone on the same e-graph, over
     /// pseudo-random sets of 2-3 targets k/256. Prints every set where the joint design costs

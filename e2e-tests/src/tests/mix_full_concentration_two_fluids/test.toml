@@ -4,11 +4,11 @@ time-limit = 5
 name = "mix_full_concentration_two_fluids"
 
 [setup.input]
-fluid-a = { concentration = "0.04", volume = "1" }
+fluid-a = { concentration = "0.25", volume = "1" }
 fluid-b = { concentration = "0.0", volume = "1" }
 
 [setup.target]
-fluid-res = { concentration = "0.01", volume = "3" }
+fluid-res = { concentration = "0.125", volume = "1" }
 
 [expected]
-mixer-sequence = "(mix (fluid 0.04 1.0) (fluid 0.0 3.0))"
+mixer-sequence = "(mix (fluid 0.0 1.0) (fluid 0.25 1.0))"

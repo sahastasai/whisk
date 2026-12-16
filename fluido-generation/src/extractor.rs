@@ -1,5 +1,9 @@
 use egg::{Id, Language, RecExpr};
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::{
+    collections::{HashSet, VecDeque},
+    hash::{BuildHasher, RandomState},
+};
 
 use crate::{ArithmeticAnalysis, MixLang};
 use fluido_types::{cost::CostConfig, fluid::Concentration};
@@ -12,18 +16,12 @@ type EGraph = egg::EGraph<MixLang, ArithmeticAnalysis>;
 struct Solution {
     /// e-class → index into `egraph[class].nodes` of the e-node chosen for it. Holds exactly the
     /// e-classes reachable from this solution's root, so it is closed and acyclic.
-    choices: HashMap<Id, usize>,
+    choices: FxHashMap<Id, usize>,
     /// Sum over the sub-DAG of each chosen e-node's base cost times its physical instances.
     total: f64,
     /// Physical mix operations in the sub-DAG. Breaks ties between equal-cost solutions: when
     /// mixing is free, a leaner sub-DAG leaves spare droplets that a parent can share for free.
     mixes: u64,
-}
-
-impl Solution {
-    fn is_better_than(&self, other: &Solution) -> bool {
-        self.total < other.total || (self.total == other.total && self.mixes < other.mixes)
-    }
 }
 
 /// A fixed partial design the search builds on top of: the sub-DAG already chosen for some
@@ -35,7 +33,7 @@ impl Solution {
 #[derive(Default)]
 struct Base {
     /// e-class → chosen e-node, closed under children like `Solution::choices`.
-    choices: HashMap<Id, usize>,
+    choices: FxHashMap<Id, usize>,
     roots: Vec<Id>,
     total: f64,
     mixes: u64,
@@ -46,22 +44,99 @@ pub struct MultiDesign {
     /// One expression per target, built from the shared choices, so a subexpression used by
     /// several targets is structurally identical in each of them.
     pub exprs: Vec<RecExpr<MixLang>>,
+    pub solo_exprs: Vec<RecExpr<MixLang>>,
     /// Exact cost of building every target once from the shared sub-DAG.
     pub total: f64,
     /// Physical mix operations in the shared sub-DAG.
     pub mixes: u64,
 }
 
+struct Rotation {
+    choices: Vec<FxHashMap<Id, usize>>,
+    total: f64,
+    mixes: u64,
+}
+
+impl Rotation {
+    fn is_better_than(&self, other: &Self) -> bool {
+        self.total < other.total || (self.total == other.total && self.mixes < other.mixes)
+    }
+}
+
 /// Fixpoint state shared across `GreedyDAGExtractor::improve` calls.
 #[derive(Default)]
 struct Search {
     /// e-class → best solution found so far.
-    best: HashMap<Id, Solution>,
+    best: FxHashMap<Id, Solution>,
     /// e-class → how many times its best solution has changed (absent = no solution yet).
-    version: HashMap<Id, u32>,
+    version: FxHashMap<Id, u32>,
     /// (e-class, e-node index) → its children's versions when it was last priced. Every e-node in
     /// `MixLang` has at most two children.
-    priced: HashMap<(Id, usize), [u32; 2]>,
+    priced: PriceMemo,
+    scratch: PricingScratch,
+    candidate: FxHashMap<Id, usize>,
+}
+
+/// Exact tags on hits, with sampled replacement to limit eviction by full-class scans.
+/// On a miss the e-graph and current child solutions are the backing source.
+struct PriceMemo {
+    slots: Vec<Option<PriceTag>>,
+    hash: RandomState,
+    sample: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PriceTag {
+    class: Id,
+    index: usize,
+    versions: [u32; 2],
+}
+
+impl Default for PriceMemo {
+    fn default() -> Self {
+        const BUCKETS: usize = 16_384;
+        Self {
+            slots: if crate::env_usize("FLUIDO_PRICE_CACHE") == Some(0) {
+                Vec::new()
+            } else {
+                vec![None; BUCKETS]
+            },
+            hash: RandomState::new(),
+            sample: 1,
+        }
+    }
+}
+
+impl PriceMemo {
+    fn unchanged(&mut self, tag: PriceTag) -> bool {
+        if self.slots.is_empty() {
+            return false;
+        }
+        let bucket = self.hash.hash_one((tag.class, tag.index)) as usize & (self.slots.len() - 1);
+        let slot = &mut self.slots[bucket];
+        if *slot == Some(tag) {
+            return true;
+        }
+        self.sample = self
+            .sample
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1);
+        if slot.is_none()
+            || slot.is_some_and(|old| (old.class, old.index) == (tag.class, tag.index))
+            || self.sample >> 62 == 0
+        {
+            *slot = Some(tag);
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct PricingScratch {
+    order: Vec<(Id, usize)>,
+    seen: FxHashSet<Id>,
+    stack: Vec<(Id, Option<usize>)>,
+    uses: FxHashMap<Id, u64>,
 }
 
 /// DAG-aware extractor implementing the paper's sharing rule, priced the way the mixer is built.
@@ -95,7 +170,13 @@ impl GreedyDAGExtractor {
         let best = self.search(egraph, &parents, &Base::default());
         let solution = best.get(&root)?;
         let mut expr = RecExpr::default();
-        build_expression(egraph, root, &solution.choices, &mut expr, &mut HashMap::new());
+        build_expression(
+            egraph,
+            root,
+            &solution.choices,
+            &mut expr,
+            &mut FxHashMap::default(),
+        );
         Some((expr, solution.total))
     }
 
@@ -118,61 +199,139 @@ impl GreedyDAGExtractor {
         }
         let parents = parents_of(egraph);
 
-        let mut best: Option<(Vec<HashMap<Id, usize>>, f64, u64)> = None;
-        for start in 0..roots.len() {
-            let order: Vec<usize> = (0..roots.len()).map(|k| (start + k) % roots.len()).collect();
-            // per_target[i]: the closed choice map that builds roots[i]. All of them agree on
-            // shared e-classes, because each is extracted with the others pinned.
-            let mut per_target: Vec<Option<HashMap<Id, usize>>> = vec![None; roots.len()];
-            for &i in &order {
-                let base = self.base_from(egraph, &roots, &per_target, i);
-                let found = self.search(egraph, &parents, &base).remove(&roots[i])?;
-                per_target[i] = Some(found.choices);
-            }
-            let mut per_target: Vec<HashMap<Id, usize>> =
-                per_target.into_iter().map(Option::unwrap).collect();
-            let (mut total, mut mixes) = self.price_joint(egraph, &roots, &per_target);
-
-            // Re-extract each target on top of the others until nothing improves. Each accepted
-            // change strictly improves (total, mixes), so this terminates.
-            let mut improved = true;
-            while improved {
-                improved = false;
-                for &i in &order {
-                    let others: Vec<Option<HashMap<Id, usize>>> = per_target
-                        .iter()
-                        .enumerate()
-                        .map(|(j, choices)| (j != i).then(|| choices.clone()))
-                        .collect();
-                    let base = self.base_from(egraph, &roots, &others, i);
-                    let Some(found) = self.search(egraph, &parents, &base).remove(&roots[i]) else {
-                        continue;
-                    };
-                    let (new_total, new_mixes) = (base.total + found.total, base.mixes + found.mixes);
-                    if new_total < total || (new_total == total && new_mixes < mixes) {
-                        per_target[i] = found.choices;
-                        (total, mixes) = (new_total, new_mixes);
-                        improved = true;
-                    }
+        let standalone = self.search(egraph, &parents, &Base::default());
+        let solo_exprs = roots
+            .iter()
+            .map(|&root| {
+                let mut expr = RecExpr::default();
+                build_expression(
+                    egraph,
+                    root,
+                    &standalone.get(&root)?.choices,
+                    &mut expr,
+                    &mut FxHashMap::default(),
+                );
+                Some(expr)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let max_workers = crate::env_usize("FLUIDO_JOBS").unwrap_or(1).clamp(1, 4);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |count| count.get())
+            .min(max_workers)
+            .min(roots.len());
+        let best_rotation = |starts: std::ops::Range<usize>| -> Option<Rotation> {
+            let mut best: Option<Rotation> = None;
+            for start in starts {
+                let candidate = self.rotation(egraph, &roots, &parents, &standalone, start)?;
+                if best
+                    .as_ref()
+                    .map_or(true, |best| candidate.is_better_than(best))
+                {
+                    best = Some(candidate);
                 }
             }
-
-            if best.as_ref().map_or(true, |&(_, t, m)| total < t || (total == t && mixes < m)) {
-                best = Some((per_target, total, mixes));
-            }
-        }
-
-        let (per_target, total, mixes) = best?;
+            best
+        };
+        let best = if workers == 1 {
+            best_rotation(0..roots.len())?
+        } else {
+            let batch = roots.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..roots.len())
+                    .step_by(batch)
+                    .map(|start| {
+                        let end = (start + batch).min(roots.len());
+                        scope.spawn(move || best_rotation(start..end))
+                    })
+                    .collect();
+                let candidates = handles
+                    .into_iter()
+                    .map(|worker| worker.join().expect("extraction worker panicked"))
+                    .collect::<Option<Vec<_>>>()?;
+                candidates.into_iter().reduce(|best, candidate| {
+                    if candidate.is_better_than(&best) {
+                        candidate
+                    } else {
+                        best
+                    }
+                })
+            })?
+        };
+        let Rotation {
+            choices: per_target,
+            total,
+            mixes,
+        } = best;
         let exprs = roots
             .iter()
             .zip(&per_target)
             .map(|(&root, choices)| {
                 let mut expr = RecExpr::default();
-                build_expression(egraph, root, choices, &mut expr, &mut HashMap::new());
+                build_expression(egraph, root, choices, &mut expr, &mut FxHashMap::default());
                 expr
             })
             .collect();
-        Some(MultiDesign { exprs, total, mixes })
+        Some(MultiDesign {
+            exprs,
+            solo_exprs,
+            total,
+            mixes,
+        })
+    }
+
+    fn rotation(
+        &self,
+        egraph: &EGraph,
+        roots: &[Id],
+        parents: &FxHashMap<Id, Vec<Id>>,
+        standalone: &FxHashMap<Id, Solution>,
+        start: usize,
+    ) -> Option<Rotation> {
+        let order: Vec<usize> = (0..roots.len())
+            .map(|k| (start + k) % roots.len())
+            .collect();
+        // per_target[i]: the closed choice map that builds roots[i]. All of them agree on
+        // shared e-classes, because each is extracted with the others pinned.
+        let mut per_target: Vec<Option<FxHashMap<Id, usize>>> = vec![None; roots.len()];
+        per_target[start] = Some(standalone.get(&roots[start])?.choices.clone());
+        for &i in &order[1..] {
+            let base = self.base_from(egraph, roots, &per_target, i);
+            let found = self.search(egraph, parents, &base).remove(&roots[i])?;
+            per_target[i] = Some(found.choices);
+        }
+        let mut per_target: Vec<FxHashMap<Id, usize>> =
+            per_target.into_iter().map(Option::unwrap).collect();
+        let (mut total, mut mixes) = self.price_joint(egraph, roots, &per_target);
+
+        // Re-extract each target on top of the others until nothing improves. Each accepted
+        // change strictly improves (total, mixes), so this terminates.
+        let mut improved = true;
+        while improved {
+            improved = false;
+            for &i in &order {
+                let others: Vec<Option<FxHashMap<Id, usize>>> = per_target
+                    .iter()
+                    .enumerate()
+                    .map(|(j, choices)| (j != i).then(|| choices.clone()))
+                    .collect();
+                let base = self.base_from(egraph, roots, &others, i);
+                let Some(found) = self.search(egraph, parents, &base).remove(&roots[i]) else {
+                    continue;
+                };
+                let (new_total, new_mixes) = (base.total + found.total, base.mixes + found.mixes);
+                if new_total < total || (new_total == total && new_mixes < mixes) {
+                    per_target[i] = found.choices;
+                    (total, mixes) = (new_total, new_mixes);
+                    improved = true;
+                }
+            }
+        }
+
+        Some(Rotation {
+            choices: per_target,
+            total,
+            mixes,
+        })
     }
 
     /// The base for re-extracting `roots[skip]`: every other target that has a design so far.
@@ -180,7 +339,7 @@ impl GreedyDAGExtractor {
         &self,
         egraph: &EGraph,
         roots: &[Id],
-        per_target: &[Option<HashMap<Id, usize>>],
+        per_target: &[Option<FxHashMap<Id, usize>>],
         skip: usize,
     ) -> Base {
         let mut base = Base::default();
@@ -192,8 +351,8 @@ impl GreedyDAGExtractor {
                 }
             }
         }
-        let empty = HashMap::new();
-        let (total, mixes, _) = self.price(egraph, &base.roots, &base.choices, &empty);
+        let empty = FxHashMap::default();
+        let (total, mixes) = self.price(egraph, &base.roots, &base.choices, &empty);
         base.total = total;
         base.mixes = mixes;
         base
@@ -203,13 +362,13 @@ impl GreedyDAGExtractor {
         &self,
         egraph: &EGraph,
         roots: &[Id],
-        per_target: &[HashMap<Id, usize>],
+        per_target: &[FxHashMap<Id, usize>],
     ) -> (f64, u64) {
-        let mut choices = HashMap::new();
+        let mut choices = FxHashMap::default();
         for target in per_target {
             choices.extend(target.iter().map(|(&class, &node)| (class, node)));
         }
-        let (total, mixes, _) = self.price(egraph, roots, &choices, &HashMap::new());
+        let (total, mixes) = self.price(egraph, roots, &choices, &FxHashMap::default());
         (total, mixes)
     }
 
@@ -219,12 +378,12 @@ impl GreedyDAGExtractor {
     fn search(
         &self,
         egraph: &EGraph,
-        parents: &HashMap<Id, Vec<Id>>,
+        parents: &FxHashMap<Id, Vec<Id>>,
         base: &Base,
-    ) -> HashMap<Id, Solution> {
+    ) -> FxHashMap<Id, Solution> {
         let mut search = Search::default();
         let mut queue: VecDeque<Id> = egraph.classes().map(|class| class.id).collect();
-        let mut queued: HashSet<Id> = queue.iter().copied().collect();
+        let mut queued: FxHashSet<Id> = queue.iter().copied().collect();
         while let Some(class) = queue.pop_front() {
             queued.remove(&class);
             if self.improve(egraph, class, base, &mut search) {
@@ -241,9 +400,17 @@ impl GreedyDAGExtractor {
     /// Prices every e-node of `class` against its children's current best solutions and keeps the
     /// best one. Returns whether `class`'s best solution changed.
     fn improve(&self, egraph: &EGraph, class: Id, base: &Base, search: &mut Search) -> bool {
-        let Search { best, version, priced } = search;
+        let Search {
+            best,
+            version,
+            priced,
+            scratch,
+            candidate: choices,
+        } = search;
         let pinned = base.choices.get(&class).copied();
         let mut changed = false;
+        let mut roots = base.roots.clone();
+        roots.push(class);
         for (index, node) in egraph[class].nodes.iter().enumerate() {
             // A class the base already builds keeps the base's e-node: the design is one DAG.
             if pinned.map_or(false, |pinned| pinned != index) {
@@ -264,7 +431,14 @@ impl GreedyDAGExtractor {
             for (slot, &child) in node.children().iter().enumerate() {
                 child_versions[slot] = version.get(&egraph.find(child)).copied().unwrap_or(0);
             }
-            if priced.insert((class, index), child_versions) == Some(child_versions) {
+            // A missing child cannot produce a candidate. Skip it before touching the memo.
+            if child_versions[..node.children().len()].contains(&0)
+                || priced.unchanged(PriceTag {
+                    class,
+                    index,
+                    versions: child_versions,
+                })
+            {
                 continue;
             }
 
@@ -272,7 +446,7 @@ impl GreedyDAGExtractor {
             // a cycle. If two children chose differently for the same e-class, the first child's
             // choice is kept for both: they realize the same value, and one shared choice is what
             // lets their uses share physical instances.
-            let mut choices: HashMap<Id, usize> = HashMap::new();
+            choices.clear();
             let mut valid = true;
             for &child in node.children() {
                 match best.get(&egraph.find(child)) {
@@ -295,22 +469,28 @@ impl GreedyDAGExtractor {
             // Price the base's roots plus this class over the base and the candidate together
             // (they agree on every class they share: the base's classes are pinned), and charge
             // the candidate only what it adds.
-            let mut roots = base.roots.clone();
-            roots.push(class);
-            let (total, mixes, _) = self.price(egraph, &roots, &base.choices, &choices);
+            let (total, mixes) =
+                self.price_with_scratch(egraph, &roots, &base.choices, choices, scratch);
+            let total = total - base.total;
+            let mixes = mixes - base.mixes;
+            if !best.get(&class).map_or(true, |cur| {
+                total < cur.total || (total == cur.total && mixes < cur.mixes)
+            }) {
+                continue;
+            }
             // Two children may have chosen differently for one class; the first child's choice was
             // kept, which can leave the other's descendants unreachable. Keep only the closure.
-            let (_, _, reachable) = self.price(egraph, &[class], &base.choices, &choices);
-            let choices = choices.into_iter().filter(|(c, _)| reachable.contains(c)).collect();
-            let candidate = Solution {
-                choices,
-                total: total - base.total,
-                mixes: mixes - base.mixes,
-            };
-            if best.get(&class).map_or(true, |cur| candidate.is_better_than(cur)) {
-                best.insert(class, candidate);
-                changed = true;
+            if !base.roots.is_empty() {
+                scratch.visit(egraph, &[class], &base.choices, choices);
             }
+            choices.retain(|class, _| scratch.seen.contains(class));
+            let candidate = Solution {
+                choices: std::mem::take(choices),
+                total,
+                mixes,
+            };
+            best.insert(class, candidate);
+            changed = true;
         }
         if changed {
             *version.entry(class).or_insert(0) += 1;
@@ -325,41 +505,32 @@ impl GreedyDAGExtractor {
         &self,
         egraph: &EGraph,
         roots: &[Id],
-        pinned: &HashMap<Id, usize>,
-        extra: &HashMap<Id, usize>,
-    ) -> (f64, u64, HashSet<Id>) {
-        let chosen = |class: &Id| pinned.get(class).or_else(|| extra.get(class)).copied().unwrap();
+        pinned: &FxHashMap<Id, usize>,
+        extra: &FxHashMap<Id, usize>,
+    ) -> (f64, u64) {
+        self.price_with_scratch(egraph, roots, pinned, extra, &mut PricingScratch::default())
+    }
 
-        // Postorder over the chosen sub-DAG: every class after all of its descendants.
-        let mut order = Vec::new();
-        let mut seen = HashSet::new();
-        let mut stack: Vec<(Id, bool)> = roots.iter().map(|&root| (root, false)).collect();
-        while let Some((class, expanded)) = stack.pop() {
-            if expanded {
-                order.push(class);
-                continue;
-            }
-            if !seen.insert(class) {
-                continue;
-            }
-            stack.push((class, true));
-            for &child in egraph[class].nodes[chosen(&class)].children() {
-                let child = egraph.find(child);
-                if !seen.contains(&child) {
-                    stack.push((child, false));
-                }
-            }
-        }
+    fn price_with_scratch(
+        &self,
+        egraph: &EGraph,
+        roots: &[Id],
+        pinned: &FxHashMap<Id, usize>,
+        extra: &FxHashMap<Id, usize>,
+        scratch: &mut PricingScratch,
+    ) -> (f64, u64) {
+        scratch.visit(egraph, roots, pinned, extra);
+        scratch.uses.clear();
+        let PricingScratch { order, uses, .. } = scratch;
 
         // Parents before children: a class's uses are final once all its parents are counted.
-        let mut uses: HashMap<Id, u64> = HashMap::new();
         for &root in roots {
             *uses.entry(root).or_insert(0) += 1;
         }
         let mut total = 0.0;
         let mut mixes = 0;
-        for &class in order.iter().rev() {
-            let node = &egraph[class].nodes[chosen(&class)];
+        for &(class, index) in order.iter().rev() {
+            let node = &egraph[class].nodes[index];
             let used = uses.get(&class).copied().unwrap_or(0);
             let instances = if matches!(node, MixLang::Mix(_)) {
                 let instances = used.div_ceil(2);
@@ -375,7 +546,7 @@ impl GreedyDAGExtractor {
             }
         }
 
-        (total, mixes, seen)
+        (total, mixes)
     }
 
     fn node_base_cost(&self, egraph: &EGraph, enode: &MixLang) -> f64 {
@@ -409,13 +580,53 @@ impl GreedyDAGExtractor {
     }
 }
 
+impl PricingScratch {
+    fn visit(
+        &mut self,
+        egraph: &EGraph,
+        roots: &[Id],
+        pinned: &FxHashMap<Id, usize>,
+        extra: &FxHashMap<Id, usize>,
+    ) {
+        self.order.clear();
+        self.seen.clear();
+        self.stack.extend(roots.iter().map(|&root| (root, None)));
+        while let Some((class, expanded)) = self.stack.pop() {
+            if let Some(index) = expanded {
+                self.order.push((class, index));
+                continue;
+            }
+            if !self.seen.insert(class) {
+                continue;
+            }
+            let index = pinned
+                .get(&class)
+                .or_else(|| extra.get(&class))
+                .copied()
+                .unwrap();
+            self.stack.push((class, Some(index)));
+            for &child in egraph[class].nodes[index].children() {
+                let child = egraph.find(child);
+                if !self.seen.contains(&child) {
+                    self.stack.push((child, None));
+                }
+            }
+        }
+    }
+}
+
 /// e-class → e-classes that have an e-node using it as a child.
-fn parents_of(egraph: &EGraph) -> HashMap<Id, Vec<Id>> {
-    let mut parents: HashMap<Id, Vec<Id>> = HashMap::new();
+fn parents_of(egraph: &EGraph) -> FxHashMap<Id, Vec<Id>> {
+    let mut parents: FxHashMap<Id, Vec<Id>> = FxHashMap::default();
+    let mut seen = FxHashSet::default();
     for class in egraph.classes() {
+        seen.clear();
         for node in &class.nodes {
             for &child in node.children() {
-                parents.entry(egraph.find(child)).or_default().push(class.id);
+                let child = egraph.find(child);
+                if seen.insert(child) {
+                    parents.entry(child).or_default().push(class.id);
+                }
             }
         }
     }
@@ -427,9 +638,9 @@ fn parents_of(egraph: &EGraph) -> HashMap<Id, Vec<Id>> {
 fn build_expression(
     egraph: &EGraph,
     class: Id,
-    choices: &HashMap<Id, usize>,
+    choices: &FxHashMap<Id, usize>,
     expr: &mut RecExpr<MixLang>,
-    memo: &mut HashMap<Id, Id>,
+    memo: &mut FxHashMap<Id, Id>,
 ) -> Id {
     let class = egraph.find(class);
     if let Some(&position) = memo.get(&class) {
@@ -447,10 +658,56 @@ fn build_expression(
 mod tests {
     use super::*;
 
+    #[test]
+    fn grid_extracts_every_tick_from_stock_and_buffer() {
+        use fluido_types::fluid::LimitedFloat;
+
+        let targets: Vec<_> = (0..=(1.0 / Concentration::EPSILON) as i64)
+            .map(|wrapped| LimitedFloat { wrapped })
+            .collect();
+        let (graph, roots) = crate::grid::build(&targets);
+        let max = targets.last().unwrap().wrapped;
+        let extractor = GreedyDAGExtractor::new(
+            [0.0, 1.0].map(Concentration::from).into_iter().collect(),
+            CostConfig::default(),
+        );
+        let solutions = extractor.search(&graph, &parents_of(&graph), &Base::default());
+        for (target, root) in targets.iter().zip(roots) {
+            let mut expr = RecExpr::default();
+            build_expression(
+                &graph,
+                root,
+                &solutions[&root].choices,
+                &mut expr,
+                &mut FxHashMap::default(),
+            );
+            let mut ticks = Vec::new();
+            for node in expr.as_ref() {
+                let tick = match node {
+                    MixLang::LimitedFloat(value) => value.wrapped,
+                    MixLang::Fluid([concentration, volume]) => {
+                        assert_eq!(ticks[usize::from(*volume)], max);
+                        let tick = ticks[usize::from(*concentration)];
+                        assert!(tick == 0 || tick == max);
+                        tick
+                    }
+                    MixLang::Mix([left, right]) => {
+                        let sum = ticks[usize::from(*left)] + ticks[usize::from(*right)];
+                        assert_eq!(sum % 2, 0);
+                        sum / 2
+                    }
+                    other => panic!("unexpected node in extracted mixer: {other:?}"),
+                };
+                ticks.push(tick);
+            }
+            assert_eq!(ticks.last(), Some(&target.wrapped));
+        }
+    }
+
     /// Physical reactant dispenses in `expr`, using the same pairing as
     /// `fluido_ir::graph::Graph::add_expr` (a mix serves two uses; leaves serve one).
     fn reactant_dispenses(expr: &RecExpr<MixLang>) -> u64 {
-        fn visit(expr: &RecExpr<MixLang>, id: Id, uses: &mut HashMap<Id, u64>) -> u64 {
+        fn visit(expr: &RecExpr<MixLang>, id: Id, uses: &mut FxHashMap<Id, u64>) -> u64 {
             let count = uses.entry(id).or_insert(0);
             *count += 1;
             let starts_new_instance = *count % 2 == 1;
@@ -465,7 +722,11 @@ mod tests {
                 _ => 0,
             }
         }
-        visit(expr, Id::from(expr.as_ref().len() - 1), &mut HashMap::new())
+        visit(
+            expr,
+            Id::from(expr.as_ref().len() - 1),
+            &mut FxHashMap::default(),
+        )
     }
 
     /// 3/8 can be made as mix(1/2, 1/4) where 1/4 = mix(1/2, 0): one mix(0, 1) instance feeds both
@@ -518,10 +779,15 @@ mod tests {
         let input_space = [0.0, 1.0].map(Concentration::from).into_iter().collect();
         let extractor = GreedyDAGExtractor::new(input_space, CostConfig::new(1.0, 1.0, 0.0));
 
-        let design = extractor.find_best_multi(&egraph, &[quarter, half]).unwrap();
+        let design = extractor
+            .find_best_multi(&egraph, &[quarter, half])
+            .unwrap();
         assert_eq!(design.mixes, 2);
         assert_eq!(design.total, 3.0, "2 mixes + 1 reactant");
-        assert_eq!(format!("{}", design.exprs[1]), "(mix (fluid 0.0 1.0) (fluid 1.0 1.0))");
+        assert_eq!(
+            format!("{}", design.exprs[1]),
+            "(mix (fluid 0.0 1.0) (fluid 1.0 1.0))"
+        );
     }
 
     /// 1/4 and 3/4 each use 1/2 once: one mix(0, 1) feeds both.
@@ -533,9 +799,15 @@ mod tests {
 
         let (_, alone_q) = extractor.find_best(&egraph, quarter).unwrap();
         let (_, alone_t) = extractor.find_best(&egraph, three_quarters).unwrap();
-        assert_eq!(alone_q + alone_t, 7.0, "2 mixes + 1 reactant, then 2 mixes + 2 reactants");
+        assert_eq!(
+            alone_q + alone_t,
+            7.0,
+            "2 mixes + 1 reactant, then 2 mixes + 2 reactants"
+        );
 
-        let design = extractor.find_best_multi(&egraph, &[quarter, three_quarters]).unwrap();
+        let design = extractor
+            .find_best_multi(&egraph, &[quarter, three_quarters])
+            .unwrap();
         assert_eq!(design.mixes, 3);
         assert_eq!(design.total, 5.0, "3 mixes + 2 reactants");
     }
@@ -557,6 +829,8 @@ mod tests {
         // Without reactant, nothing above 0 can be made.
         let input_space = [0.0].map(Concentration::from).into_iter().collect();
         let extractor = GreedyDAGExtractor::new(input_space, CostConfig::default());
-        assert!(extractor.find_best_multi(&egraph, &[half, quarter]).is_none());
+        assert!(extractor
+            .find_best_multi(&egraph, &[half, quarter])
+            .is_none());
     }
 }

@@ -1,0 +1,7 @@
+[book]
+title = "The Whisk Book"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../target/whisk-book"

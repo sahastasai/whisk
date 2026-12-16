@@ -12,10 +12,6 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn handle_args(args: Args) -> anyhow::Result<()> {
-    println!(
-        "Starting to equality saturation, this will take ~{} seconds to finish.",
-        args.time_limit
-    );
     let target_concentrations: Vec<Concentration> =
         args.target_concentration.iter().map(|&c| Concentration::from(c)).collect();
     let input_space = args

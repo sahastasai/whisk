@@ -14,7 +14,8 @@ pub struct Args {
     #[arg(long)]
     pub input_space: Vec<f64>,
 
-    /// Time limit in seconds.
+    /// Time limit for the rewrite runner, in seconds. A positive value enables the direct
+    /// 1:1 search unless a rewrite diagnostic is requested.
     #[arg(long)]
     pub time_limit: u64,
 
@@ -38,8 +39,7 @@ pub struct Args {
     #[arg(long, default_value_t = 1.0)]
     pub mixing_unit_cost: f64,
 
-    /// Cost per reactant input, used by regularization. When non-zero, also activates the
-    /// DAG-aware extractor. 0 = tree extraction (default).
+    /// Cost per pure-reactant dispense, used by extraction and regularization.
     #[arg(long, default_value_t = 0.0)]
     pub reactant_cost: f64,
 

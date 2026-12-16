@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Compare two Whisk release binaries on Linux under a 512 MiB address-space cap."""
+
+import argparse
+from fractions import Fraction
+import os
+from pathlib import Path
+import re
+import resource
+import statistics
+import subprocess
+import tempfile
+import time
+
+
+CASES = {
+    "Stock": ([0], []),
+    "Half": ([128], []),
+    "Grid edge": ([1], []),
+    "Weighted": ([95], ["--reactant-cost", "2"]),
+    "Three targets": ([5, 31, 95], []),
+    "Repeated target": ([64, 128, 128], []),
+}
+MEMORY_LIMIT = 512 * 1024 * 1024
+
+
+def limit_address_space():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+
+
+def evaluate(expression):
+    tokens = iter(re.findall(r"[^()\s]+|[()]", expression))
+
+    def read():
+        if next(tokens) != "(":
+            raise ValueError(expression)
+        operation = next(tokens)
+        if operation == "fluid":
+            concentration = Fraction(next(tokens))
+            volume = Fraction(next(tokens))
+            if concentration not in (0, 1) or volume != 1:
+                raise ValueError(f"unavailable dispense in {expression}")
+        elif operation == "mix":
+            concentration = (read() + read()) / 2
+        else:
+            raise ValueError(f"unexpected operation {operation}")
+        if next(tokens) != ")":
+            raise ValueError(expression)
+        return concentration
+
+    result = read()
+    if next(tokens, None) is not None:
+        raise ValueError(expression)
+    return result
+
+
+def measure(binary, args, targets, settings):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("FLUIDO_")}
+    env.update(settings)
+    with tempfile.TemporaryFile(mode="w+") as output:
+        started = time.monotonic()
+        with subprocess.Popen(
+            [binary, *args], stdout=output, stderr=subprocess.STDOUT, env=env,
+            preexec_fn=limit_address_space,
+        ) as child:
+            _, status, usage = os.wait4(child.pid, 0)
+            elapsed = time.monotonic() - started
+            child.returncode = os.waitstatus_to_exitcode(status)
+        output.seek(0)
+        report = output.read()
+    if child.returncode:
+        raise RuntimeError(report)
+    expressions = re.findall(r"^(?:best expr:|target [^:]+:) (.+)$", report, re.M)
+    if [evaluate(expr) for expr in expressions] != [Fraction(t, 256) for t in targets]:
+        raise ValueError(f"wrong target concentrations:\n{report}")
+    costs = tuple(re.findall(r"^(?:cost:|joint cost:|regularized cost:) .+$", report, re.M))
+    if not costs:
+        raise ValueError(f"missing cost:\n{report}")
+    return elapsed, usage.ru_maxrss / 1024, expressions, costs
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("optimized", type=Path)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--case", choices=CASES, action="append")
+    config = parser.parse_args()
+    if config.runs < 1:
+        parser.error("--runs must be positive")
+    for name in config.case or CASES:
+        targets, options = CASES[name]
+        command = ["--time-limit", "10", "--input-space", "0", "--input-space", "1", *options]
+        for target in targets:
+            command.extend(["--target-concentration", str(target / 256)])
+        modes = {
+            "baseline": (config.baseline.resolve(), {}),
+            "direct": (config.optimized.resolve(), {}),
+        }
+        if len(targets) > 1:
+            modes.update({
+                "direct/2 jobs": (config.optimized.resolve(), {"FLUIDO_JOBS": "2"}),
+                "direct/cold": (config.optimized.resolve(), {"FLUIDO_PRICE_CACHE": "0"}),
+            })
+        results = {mode: [] for mode in modes}
+        for _ in range(config.runs):
+            for mode, (binary, settings) in modes.items():
+                results[mode].append(measure(binary, command, targets, settings))
+        reference = results["direct"][0][2:]
+        if any(run[2:] != reference for mode, runs in results.items()
+               if mode != "baseline" for run in runs):
+            raise ValueError(f"{name}: optimized modes returned different plans or costs")
+        for mode, runs in results.items():
+            elapsed = statistics.median(run[0] for run in runs)
+            peak = max(run[1] for run in runs)
+            print(f"{name:16} {mode:14} {elapsed:6.3f} s {peak:5.1f} MiB", *runs[0][3], flush=True)
+
+
+if __name__ == "__main__":
+    main()

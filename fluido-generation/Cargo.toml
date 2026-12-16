@@ -7,3 +7,4 @@ edition = "2021"
 anyhow = { workspace  = true }
 egg = { workspace = true }
 fluido-types = { path = "../fluido-types/" }
+rustc-hash = "1.1.0"
