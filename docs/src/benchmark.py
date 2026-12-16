@@ -110,6 +110,8 @@ def main():
         if any(run[2:] != reference for mode, runs in results.items()
                if mode != "baseline" for run in runs):
             raise ValueError(f"{name}: optimized modes returned different plans or costs")
+        if any(run[3] != reference[1] for run in results["baseline"]):
+            raise ValueError(f"{name}: baseline and optimized costs differ")
         for mode, runs in results.items():
             elapsed = statistics.median(run[0] for run in runs)
             peak = max(run[1] for run in runs)

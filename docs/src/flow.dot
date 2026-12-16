@@ -1,26 +1,31 @@
 digraph Whisk {
-  graph [rankdir=TB, bgcolor=white, pad=.24, nodesep=.32, ranksep=.40, fontname="DejaVu Sans"]
+  graph [rankdir=TB, bgcolor=white, pad=.24, nodesep=.28, ranksep=.40, fontname="DejaVu Sans"]
   node [shape=box, style="rounded,filled", fillcolor="#edf6fa", color="#32708c", fontcolor="#173849", fontname="DejaVu Sans", fontsize=12, margin=".17,.10"]
   edge [color="#516a76", fontcolor="#294e60", fontname="DejaVu Sans", fontsize=10]
   inputs [label="Targets, available stock, and cost weights"]
-  search [shape=diamond, label="Standard 1:1 search?"]
-  grid [label="Enumerate pairs on the finite grid"]
-  legacy [label="Run the original egg rewrites", fillcolor="#f5f2ee", color="#806447"]
-  trials [label="Reuse standalone results across target-order trials"]
-  cache [shape=diamond, label="Exact memo hit?"]
-  reuse [label="Skip unchanged candidate pricing"]
-  cold [label="Reprice from the graph and child solutions\nSample replacement on cache collisions", fillcolor="#fff6e2", color="#9a7426"]
-  plan [label="Keep improving designs and choose the best trial"]
+  search [shape=diamond, label="Rewrite diagnostics?"]
+  eligible [shape=diamond, label="Certified endpoint request?"]
+  chain [label="Build the minimum-mix chain", fillcolor="#e7f4e9", color="#47845b"]
+  grid [label="Enumerate exact pairs on the grid"]
+  legacy [label="Run the egg rewrite runner", fillcolor="#f5f2ee", color="#806447"]
+  indexed [label="Index the graph and try shared target orders"]
+  cache [shape=diamond, label="Exact version memo hit?"]
+  reuse [label="Reuse the pricing decision"]
+  cold [label="Recompute from graph and child choices", fillcolor="#fff6e2", color="#9a7426"]
+  plan [label="Select the best DAG priced by physical use"]
   final [label="Regularize the mixer graph and report costs"]
   inputs -> search
-  search -> grid [label="yes"]
-  search -> legacy [label="rewrite diagnostics"]
-  grid -> trials
-  legacy -> trials
-  trials -> cache
+  search -> eligible [label="no"]
+  search -> legacy [label="yes"]
+  eligible -> chain [label="yes"]
+  eligible -> grid [label="general search"]
+  grid -> indexed
+  legacy -> indexed
+  indexed -> cache
   cache -> reuse [label="hit"]
   cache -> cold [label="miss"]
   reuse -> plan
   cold -> plan
   plan -> final
+  chain -> final
 }

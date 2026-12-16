@@ -57,6 +57,12 @@ struct Rotation {
     mixes: u64,
 }
 
+struct PinnedSearch {
+    root: Id,
+    base: Base,
+    solution: Solution,
+}
+
 impl Rotation {
     fn is_better_than(&self, other: &Self) -> bool {
         self.total < other.total || (self.total == other.total && self.mixes < other.mixes)
@@ -64,12 +70,11 @@ impl Rotation {
 }
 
 /// Fixpoint state shared across `GreedyDAGExtractor::improve` calls.
-#[derive(Default)]
 struct Search {
     /// e-class → best solution found so far.
-    best: FxHashMap<Id, Solution>,
+    best: Solutions,
     /// e-class → how many times its best solution has changed (absent = no solution yet).
-    version: FxHashMap<Id, u32>,
+    version: Vec<u32>,
     /// (e-class, e-node index) → its children's versions when it was last priced. Every e-node in
     /// `MixLang` has at most two children.
     priced: PriceMemo,
@@ -77,9 +82,50 @@ struct Search {
     candidate: FxHashMap<Id, usize>,
 }
 
+struct Solutions(Vec<Option<Solution>>);
+
+impl Solutions {
+    fn get(&self, id: &Id) -> Option<&Solution> {
+        self.0[usize::from(*id)].as_ref()
+    }
+
+    fn remove(&mut self, id: &Id) -> Option<Solution> {
+        self.0[usize::from(*id)].take()
+    }
+}
+
+enum PriceMemo {
+    Disabled,
+    Dense(Vec<Option<[u32; 2]>>),
+    Sampled(SampledMemo),
+}
+
+impl PriceMemo {
+    fn new(graph: &PricingGraph) -> Self {
+        if crate::env_usize("FLUIDO_PRICE_CACHE") == Some(0) {
+            Self::Disabled
+        } else if graph.node_count <= 35_000 {
+            Self::Dense(vec![None; graph.node_count])
+        } else {
+            Self::Sampled(SampledMemo::default())
+        }
+    }
+
+    fn unchanged(&mut self, graph: &PricingGraph, tag: PriceTag) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Dense(versions) => {
+                let slot = &mut versions[graph.offsets[usize::from(tag.class)] + tag.index];
+                slot.replace(tag.versions) == Some(tag.versions)
+            }
+            Self::Sampled(memo) => memo.unchanged(tag),
+        }
+    }
+}
+
 /// Exact tags on hits, with sampled replacement to limit eviction by full-class scans.
 /// On a miss the e-graph and current child solutions are the backing source.
-struct PriceMemo {
+struct SampledMemo {
     slots: Vec<Option<PriceTag>>,
     hash: RandomState,
     sample: u64,
@@ -92,26 +138,19 @@ struct PriceTag {
     versions: [u32; 2],
 }
 
-impl Default for PriceMemo {
+impl Default for SampledMemo {
     fn default() -> Self {
         const BUCKETS: usize = 16_384;
         Self {
-            slots: if crate::env_usize("FLUIDO_PRICE_CACHE") == Some(0) {
-                Vec::new()
-            } else {
-                vec![None; BUCKETS]
-            },
+            slots: vec![None; BUCKETS],
             hash: RandomState::new(),
             sample: 1,
         }
     }
 }
 
-impl PriceMemo {
+impl SampledMemo {
     fn unchanged(&mut self, tag: PriceTag) -> bool {
-        if self.slots.is_empty() {
-            return false;
-        }
         let bucket = self.hash.hash_one((tag.class, tag.index)) as usize & (self.slots.len() - 1);
         let slot = &mut self.slots[bucket];
         if *slot == Some(tag) {
@@ -134,9 +173,37 @@ impl PriceMemo {
 #[derive(Default)]
 struct PricingScratch {
     order: Vec<(Id, usize)>,
-    seen: FxHashSet<Id>,
     stack: Vec<(Id, Option<usize>)>,
-    uses: FxHashMap<Id, u64>,
+    visits: Vec<Visit>,
+    epoch: u32,
+}
+
+#[derive(Clone, Default)]
+struct Visit {
+    epoch: u32,
+    uses: u64,
+}
+
+/// The graph used by every pricing pass. Keep egg's node indices for reconstruction,
+/// and resolve canonical children and costs once before the first fixpoint.
+struct PricingGraph {
+    classes: Vec<Id>,
+    nodes: Vec<Vec<PricingNode>>,
+    offsets: Vec<usize>,
+    node_count: usize,
+    parents: FxHashMap<Id, Vec<Id>>,
+}
+
+struct PricingNode {
+    children: Option<[Id; 2]>,
+    cost: f64,
+    is_mix: bool,
+}
+
+impl PricingNode {
+    fn children(&self) -> &[Id] {
+        self.children.as_ref().map_or(&[], |pair| pair.as_slice())
+    }
 }
 
 /// DAG-aware extractor implementing the paper's sharing rule, priced the way the mixer is built.
@@ -166,8 +233,8 @@ impl GreedyDAGExtractor {
 
     pub fn find_best(&self, egraph: &EGraph, root: Id) -> Option<(RecExpr<MixLang>, f64)> {
         let root = egraph.find(root);
-        let parents = parents_of(egraph);
-        let best = self.search(egraph, &parents, &Base::default());
+        let graph = self.pricing_graph(egraph);
+        let best = self.search(&graph, &Base::default());
         let solution = best.get(&root)?;
         let mut expr = RecExpr::default();
         build_expression(
@@ -197,9 +264,9 @@ impl GreedyDAGExtractor {
         if roots.is_empty() {
             return None;
         }
-        let parents = parents_of(egraph);
+        let graph = self.pricing_graph(egraph);
 
-        let standalone = self.search(egraph, &parents, &Base::default());
+        let standalone = self.search(&graph, &Base::default());
         let solo_exprs = roots
             .iter()
             .map(|&root| {
@@ -221,8 +288,9 @@ impl GreedyDAGExtractor {
             .min(roots.len());
         let best_rotation = |starts: std::ops::Range<usize>| -> Option<Rotation> {
             let mut best: Option<Rotation> = None;
+            let mut recent = VecDeque::new();
             for start in starts {
-                let candidate = self.rotation(egraph, &roots, &parents, &standalone, start)?;
+                let candidate = self.rotation(&graph, &roots, &standalone, start, &mut recent)?;
                 if best
                     .as_ref()
                     .map_or(true, |best| candidate.is_better_than(best))
@@ -281,11 +349,11 @@ impl GreedyDAGExtractor {
 
     fn rotation(
         &self,
-        egraph: &EGraph,
+        graph: &PricingGraph,
         roots: &[Id],
-        parents: &FxHashMap<Id, Vec<Id>>,
-        standalone: &FxHashMap<Id, Solution>,
+        standalone: &Solutions,
         start: usize,
+        recent: &mut VecDeque<PinnedSearch>,
     ) -> Option<Rotation> {
         let order: Vec<usize> = (0..roots.len())
             .map(|k| (start + k) % roots.len())
@@ -295,13 +363,13 @@ impl GreedyDAGExtractor {
         let mut per_target: Vec<Option<FxHashMap<Id, usize>>> = vec![None; roots.len()];
         per_target[start] = Some(standalone.get(&roots[start])?.choices.clone());
         for &i in &order[1..] {
-            let base = self.base_from(egraph, roots, &per_target, i);
-            let found = self.search(egraph, parents, &base).remove(&roots[i])?;
+            let base = self.base_from(graph, roots, per_target.iter().map(Option::as_ref), i);
+            let found = self.search_pinned(graph, roots[i], base, recent)?;
             per_target[i] = Some(found.choices);
         }
         let mut per_target: Vec<FxHashMap<Id, usize>> =
             per_target.into_iter().map(Option::unwrap).collect();
-        let (mut total, mut mixes) = self.price_joint(egraph, roots, &per_target);
+        let (mut total, mut mixes) = self.price_joint(graph, roots, &per_target);
 
         // Re-extract each target on top of the others until nothing improves. Each accepted
         // change strictly improves (total, mixes), so this terminates.
@@ -309,16 +377,13 @@ impl GreedyDAGExtractor {
         while improved {
             improved = false;
             for &i in &order {
-                let others: Vec<Option<FxHashMap<Id, usize>>> = per_target
-                    .iter()
-                    .enumerate()
-                    .map(|(j, choices)| (j != i).then(|| choices.clone()))
-                    .collect();
-                let base = self.base_from(egraph, roots, &others, i);
-                let Some(found) = self.search(egraph, parents, &base).remove(&roots[i]) else {
+                let base = self.base_from(graph, roots, per_target.iter().map(Some), i);
+                let base_score = (base.total, base.mixes);
+                let Some(found) = self.search_pinned(graph, roots[i], base, recent) else {
                     continue;
                 };
-                let (new_total, new_mixes) = (base.total + found.total, base.mixes + found.mixes);
+                let (new_total, new_mixes) =
+                    (base_score.0 + found.total, base_score.1 + found.mixes);
                 if new_total < total || (new_total == total && new_mixes < mixes) {
                     per_target[i] = found.choices;
                     (total, mixes) = (new_total, new_mixes);
@@ -334,16 +399,46 @@ impl GreedyDAGExtractor {
         })
     }
 
-    /// The base for re-extracting `roots[skip]`: every other target that has a design so far.
-    fn base_from(
+    fn search_pinned(
         &self,
-        egraph: &EGraph,
+        graph: &PricingGraph,
+        root: Id,
+        base: Base,
+        recent: &mut VecDeque<PinnedSearch>,
+    ) -> Option<Solution> {
+        // Keep root occurrences and their order, since both can affect physical demand
+        // and the order of floating-point sums. Match the entire choice map.
+        if let Some(hit) = recent.iter().find(|entry| {
+            entry.root == root
+                && entry.base.roots == base.roots
+                && entry.base.choices == base.choices
+        }) {
+            return Some(hit.solution.clone());
+        }
+        let solution = self.search(graph, &base).remove(&root)?;
+        if base.roots.len() + base.choices.len() + solution.choices.len() <= 512 {
+            if recent.len() == 16 {
+                recent.pop_front();
+            }
+            recent.push_back(PinnedSearch {
+                root,
+                base,
+                solution: solution.clone(),
+            });
+        }
+        Some(solution)
+    }
+
+    /// The base for re-extracting `roots[skip]`: every other target that has a design so far.
+    fn base_from<'a>(
+        &self,
+        graph: &PricingGraph,
         roots: &[Id],
-        per_target: &[Option<FxHashMap<Id, usize>>],
+        per_target: impl Iterator<Item = Option<&'a FxHashMap<Id, usize>>>,
         skip: usize,
     ) -> Base {
         let mut base = Base::default();
-        for (i, choices) in per_target.iter().enumerate() {
+        for (i, choices) in per_target.enumerate() {
             if let (true, Some(choices)) = (i != skip, choices) {
                 base.roots.push(roots[i]);
                 for (&class, &node) in choices {
@@ -352,7 +447,7 @@ impl GreedyDAGExtractor {
             }
         }
         let empty = FxHashMap::default();
-        let (total, mixes) = self.price(egraph, &base.roots, &base.choices, &empty);
+        let (total, mixes) = self.price(graph, &base.roots, &base.choices, &empty);
         base.total = total;
         base.mixes = mixes;
         base
@@ -360,7 +455,7 @@ impl GreedyDAGExtractor {
 
     fn price_joint(
         &self,
-        egraph: &EGraph,
+        graph: &PricingGraph,
         roots: &[Id],
         per_target: &[FxHashMap<Id, usize>],
     ) -> (f64, u64) {
@@ -368,26 +463,27 @@ impl GreedyDAGExtractor {
         for target in per_target {
             choices.extend(target.iter().map(|(&class, &node)| (class, node)));
         }
-        let (total, mixes) = self.price(egraph, roots, &choices, &FxHashMap::default());
+        let (total, mixes) = self.price(graph, roots, &choices, &FxHashMap::default());
         (total, mixes)
     }
 
     /// Bottom-up fixpoint: the best solution, on top of `base`, for every e-class. Every update
     /// strictly improves a class's (total, mixes) and there are finitely many acyclic choice
     /// sets, so this terminates.
-    fn search(
-        &self,
-        egraph: &EGraph,
-        parents: &FxHashMap<Id, Vec<Id>>,
-        base: &Base,
-    ) -> FxHashMap<Id, Solution> {
-        let mut search = Search::default();
-        let mut queue: VecDeque<Id> = egraph.classes().map(|class| class.id).collect();
+    fn search(&self, graph: &PricingGraph, base: &Base) -> Solutions {
+        let mut search = Search {
+            best: Solutions(vec![None; graph.nodes.len()]),
+            version: vec![0; graph.nodes.len()],
+            priced: PriceMemo::new(graph),
+            scratch: PricingScratch::default(),
+            candidate: FxHashMap::default(),
+        };
+        let mut queue: VecDeque<Id> = graph.classes.iter().copied().collect();
         let mut queued: FxHashSet<Id> = queue.iter().copied().collect();
         while let Some(class) = queue.pop_front() {
             queued.remove(&class);
-            if self.improve(egraph, class, base, &mut search) {
-                for &parent in parents.get(&class).into_iter().flatten() {
+            if self.improve(graph, class, base, &mut search) {
+                for &parent in graph.parents.get(&class).into_iter().flatten() {
                     if queued.insert(parent) {
                         queue.push_back(parent);
                     }
@@ -399,7 +495,7 @@ impl GreedyDAGExtractor {
 
     /// Prices every e-node of `class` against its children's current best solutions and keeps the
     /// best one. Returns whether `class`'s best solution changed.
-    fn improve(&self, egraph: &EGraph, class: Id, base: &Base, search: &mut Search) -> bool {
+    fn improve(&self, graph: &PricingGraph, class: Id, base: &Base, search: &mut Search) -> bool {
         let Search {
             best,
             version,
@@ -411,12 +507,12 @@ impl GreedyDAGExtractor {
         let mut changed = false;
         let mut roots = base.roots.clone();
         roots.push(class);
-        for (index, node) in egraph[class].nodes.iter().enumerate() {
+        for (index, node) in graph.nodes[usize::from(class)].iter().enumerate() {
             // A class the base already builds keeps the base's e-node: the design is one DAG.
             if pinned.map_or(false, |pinned| pinned != index) {
                 continue;
             }
-            let node_cost = self.node_base_cost(egraph, node);
+            let node_cost = node.cost;
             // Costs are non-negative, so a node whose own cost already exceeds the best can't win.
             // On top of a base this still holds for an unpinned class: the base never uses it, so
             // it runs at least once, and the extra uses it puts on base classes never lower their
@@ -425,19 +521,39 @@ impl GreedyDAGExtractor {
             {
                 continue;
             }
+            if let (None, true, Some([left, _]), Some(current)) =
+                (pinned, node.is_mix, node.children, best.get(&class))
+            {
+                if self.cost.mixing_unit_cost == 1.0
+                    && self.cost.reactant_cost == 0.0
+                    && best.get(&left).is_some_and(|first| {
+                        // The merge keeps every choice in the first child's plan. The parent
+                        // adds at least one mix and at least one use of that child. With unit
+                        // costs, compare exact integer scores before building the candidate.
+                        let lower = first.total + 1.0;
+                        lower > current.total
+                            || (lower == current.total && first.mixes + 1 >= current.mixes)
+                    })
+                {
+                    continue;
+                }
+            }
             // A node's price depends only on its children's solutions. If none changed since it
             // was last priced, it would come out the same, and the best only ever improves.
             let mut child_versions = [0; 2];
             for (slot, &child) in node.children().iter().enumerate() {
-                child_versions[slot] = version.get(&egraph.find(child)).copied().unwrap_or(0);
+                child_versions[slot] = version[usize::from(child)];
             }
             // A missing child cannot produce a candidate. Skip it before touching the memo.
             if child_versions[..node.children().len()].contains(&0)
-                || priced.unchanged(PriceTag {
-                    class,
-                    index,
-                    versions: child_versions,
-                })
+                || priced.unchanged(
+                    graph,
+                    PriceTag {
+                        class,
+                        index,
+                        versions: child_versions,
+                    },
+                )
             {
                 continue;
             }
@@ -449,7 +565,7 @@ impl GreedyDAGExtractor {
             choices.clear();
             let mut valid = true;
             for &child in node.children() {
-                match best.get(&egraph.find(child)) {
+                match best.get(&child) {
                     Some(solution) if !solution.choices.contains_key(&class) => {
                         for (&c, &n) in &solution.choices {
                             choices.entry(c).or_insert(n);
@@ -470,7 +586,7 @@ impl GreedyDAGExtractor {
             // (they agree on every class they share: the base's classes are pinned), and charge
             // the candidate only what it adds.
             let (total, mixes) =
-                self.price_with_scratch(egraph, &roots, &base.choices, choices, scratch);
+                self.price_with_scratch(graph, &roots, &base.choices, choices, scratch);
             let total = total - base.total;
             let mixes = mixes - base.mixes;
             if !best.get(&class).map_or(true, |cur| {
@@ -481,19 +597,19 @@ impl GreedyDAGExtractor {
             // Two children may have chosen differently for one class; the first child's choice was
             // kept, which can leave the other's descendants unreachable. Keep only the closure.
             if !base.roots.is_empty() {
-                scratch.visit(egraph, &[class], &base.choices, choices);
+                scratch.visit(graph, &[class], &base.choices, choices);
             }
-            choices.retain(|class, _| scratch.seen.contains(class));
+            choices.retain(|&class, _| scratch.seen(class));
             let candidate = Solution {
                 choices: std::mem::take(choices),
                 total,
                 mixes,
             };
-            best.insert(class, candidate);
+            best.0[usize::from(class)] = Some(candidate);
             changed = true;
         }
         if changed {
-            *version.entry(class).or_insert(0) += 1;
+            version[usize::from(class)] += 1;
         }
         changed
     }
@@ -503,50 +619,102 @@ impl GreedyDAGExtractor {
     /// both choose), and the e-classes that sub-DAG contains.
     fn price(
         &self,
-        egraph: &EGraph,
+        graph: &PricingGraph,
         roots: &[Id],
         pinned: &FxHashMap<Id, usize>,
         extra: &FxHashMap<Id, usize>,
     ) -> (f64, u64) {
-        self.price_with_scratch(egraph, roots, pinned, extra, &mut PricingScratch::default())
+        self.price_with_scratch(graph, roots, pinned, extra, &mut PricingScratch::default())
     }
 
     fn price_with_scratch(
         &self,
-        egraph: &EGraph,
+        graph: &PricingGraph,
         roots: &[Id],
         pinned: &FxHashMap<Id, usize>,
         extra: &FxHashMap<Id, usize>,
         scratch: &mut PricingScratch,
     ) -> (f64, u64) {
-        scratch.visit(egraph, roots, pinned, extra);
-        scratch.uses.clear();
-        let PricingScratch { order, uses, .. } = scratch;
+        scratch.visit(graph, roots, pinned, extra);
+        let PricingScratch { order, visits, .. } = scratch;
 
         // Parents before children: a class's uses are final once all its parents are counted.
         for &root in roots {
-            *uses.entry(root).or_insert(0) += 1;
+            visits[usize::from(root)].uses += 1;
         }
         let mut total = 0.0;
         let mut mixes = 0;
         for &(class, index) in order.iter().rev() {
-            let node = &egraph[class].nodes[index];
-            let used = uses.get(&class).copied().unwrap_or(0);
-            let instances = if matches!(node, MixLang::Mix(_)) {
+            let node = &graph.nodes[usize::from(class)][index];
+            let used = visits[usize::from(class)].uses;
+            let instances = if node.is_mix {
                 let instances = used.div_ceil(2);
                 mixes += instances;
                 instances
             } else {
                 used
             };
-            total += self.node_base_cost(egraph, node) * instances as f64;
+            total += node.cost * instances as f64;
             // Each physical instance draws its inputs once.
             for &child in node.children() {
-                *uses.entry(egraph.find(child)).or_insert(0) += instances;
+                visits[usize::from(child)].uses += instances;
             }
         }
 
         (total, mixes)
+    }
+
+    fn pricing_graph(&self, egraph: &EGraph) -> PricingGraph {
+        let classes: Vec<_> = egraph.classes().map(|class| class.id).collect();
+        let len = classes
+            .iter()
+            .map(|&id| usize::from(id) + 1)
+            .max()
+            .unwrap_or(0);
+        let mut nodes = Vec::with_capacity(len);
+        nodes.resize_with(len, Vec::new);
+        let mut parents: FxHashMap<Id, Vec<Id>> = FxHashMap::default();
+        let mut seen = FxHashSet::default();
+        for &class in &classes {
+            seen.clear();
+            nodes[usize::from(class)] = egraph[class]
+                .nodes
+                .iter()
+                .map(|node| {
+                    let children = match node.children() {
+                        [] => None,
+                        &[left, right] => Some([egraph.find(left), egraph.find(right)]),
+                        _ => unreachable!("MixLang arity"),
+                    };
+                    for child in children.into_iter().flatten() {
+                        if seen.insert(child) {
+                            parents.entry(child).or_default().push(class);
+                        }
+                    }
+                    PricingNode {
+                        children,
+                        cost: self.node_base_cost(egraph, node),
+                        is_mix: matches!(node, MixLang::Mix(_)),
+                    }
+                })
+                .collect();
+        }
+        let mut node_count = 0;
+        let offsets = nodes
+            .iter()
+            .map(|nodes| {
+                let offset = node_count;
+                node_count += nodes.len();
+                offset
+            })
+            .collect();
+        PricingGraph {
+            classes,
+            nodes,
+            offsets,
+            node_count,
+            parents,
+        }
     }
 
     fn node_base_cost(&self, egraph: &EGraph, enode: &MixLang) -> f64 {
@@ -581,56 +749,56 @@ impl GreedyDAGExtractor {
 }
 
 impl PricingScratch {
+    fn seen(&self, class: Id) -> bool {
+        self.visits
+            .get(usize::from(class))
+            .is_some_and(|visit| visit.epoch == self.epoch)
+    }
+
     fn visit(
         &mut self,
-        egraph: &EGraph,
+        graph: &PricingGraph,
         roots: &[Id],
         pinned: &FxHashMap<Id, usize>,
         extra: &FxHashMap<Id, usize>,
     ) {
         self.order.clear();
-        self.seen.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.visits.fill(Visit::default());
+            self.epoch = 1;
+        }
         self.stack.extend(roots.iter().map(|&root| (root, None)));
         while let Some((class, expanded)) = self.stack.pop() {
             if let Some(index) = expanded {
                 self.order.push((class, index));
                 continue;
             }
-            if !self.seen.insert(class) {
+            if self.seen(class) {
                 continue;
             }
+            let id = usize::from(class);
+            if id >= self.visits.len() {
+                self.visits
+                    .resize((id + 1).next_power_of_two(), Visit::default());
+            }
+            self.visits[id] = Visit {
+                epoch: self.epoch,
+                uses: 0,
+            };
             let index = pinned
                 .get(&class)
                 .or_else(|| extra.get(&class))
                 .copied()
                 .unwrap();
             self.stack.push((class, Some(index)));
-            for &child in egraph[class].nodes[index].children() {
-                let child = egraph.find(child);
-                if !self.seen.contains(&child) {
+            for &child in graph.nodes[usize::from(class)][index].children() {
+                if !self.seen(child) {
                     self.stack.push((child, None));
                 }
             }
         }
     }
-}
-
-/// e-class → e-classes that have an e-node using it as a child.
-fn parents_of(egraph: &EGraph) -> FxHashMap<Id, Vec<Id>> {
-    let mut parents: FxHashMap<Id, Vec<Id>> = FxHashMap::default();
-    let mut seen = FxHashSet::default();
-    for class in egraph.classes() {
-        seen.clear();
-        for node in &class.nodes {
-            for &child in node.children() {
-                let child = egraph.find(child);
-                if seen.insert(child) {
-                    parents.entry(child).or_default().push(class.id);
-                }
-            }
-        }
-    }
-    parents
 }
 
 /// Writes the sub-DAG selected by `choices` into `expr`, one node per e-class, so a value used in
@@ -671,13 +839,14 @@ mod tests {
             [0.0, 1.0].map(Concentration::from).into_iter().collect(),
             CostConfig::default(),
         );
-        let solutions = extractor.search(&graph, &parents_of(&graph), &Base::default());
+        let pricing = extractor.pricing_graph(&graph);
+        let solutions = extractor.search(&pricing, &Base::default());
         for (target, root) in targets.iter().zip(roots) {
             let mut expr = RecExpr::default();
             build_expression(
                 &graph,
                 root,
-                &solutions[&root].choices,
+                &solutions.get(&root).unwrap().choices,
                 &mut expr,
                 &mut FxHashMap::default(),
             );

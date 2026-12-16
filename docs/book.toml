@@ -5,3 +5,11 @@ src = "src"
 
 [build]
 build-dir = "../target/whisk-book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+
+[output.html.fold]
+enable = true
+level = 1

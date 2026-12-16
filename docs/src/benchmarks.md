@@ -14,7 +14,32 @@ python3 docs/src/benchmark.py \
   /tmp/whisk-before/target/release/fluido target/release/fluido
 ```
 
-## Measured results
+## Current results
+
+The same AMD Ryzen 7 PRO 4750U and 512 MiB process limit were used for
+the second optimization pass. The previous column is the first
+optimized release at `e69fef8`. Each time is the median of three complete
+CLI invocations. All requested concentrations and reported costs agree
+across the benchmark.
+
+| Case | First pass | Current serial | Current with two workers |
+|---|---:|---:|---:|
+| Direct stock, 0 | 5 ms | 4 ms | |
+| 1/2 | 156 ms | 6 ms | |
+| 1/256 | 157 ms | 7 ms | |
+| 95/256, reactant weight 2 | 150 ms | 59 ms | |
+| 5/256, 31/256, 95/256 | 2,857 ms | 97 ms | 89 ms |
+| 1/4, 1/2, 1/2 | 2,243 ms | 64 ms | 71 ms |
+
+Peak RSS was 11.1 MiB. Disabling the candidate memo raised the two
+serial multi-target cases to 169 ms and 111 ms. Use one worker by
+default. In the repeated-target case a single worker reused more of its
+pinned searches.
+
+To reproduce this comparison, replace `449ab6c` in the command above
+with `e69fef8`.
+
+## First optimization pass
 
 AMD Ryzen 7 PRO 4750U, x86-64 Linux, Rust 1.100.0, release profile. Time is
 the median of three complete CLI processes. Peak RSS is the highest of

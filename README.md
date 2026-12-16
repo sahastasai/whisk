@@ -3,9 +3,9 @@
 
 A mixer searching and scheduling experiment using equality saturation, more specifically `egg`.
 
-[The Whisk Book](docs/src/intro.md) covers the current 1:1 mixing model,
-single- and multi-target CLI runs, and performance. Build the HTML edition
-with `mdbook build docs`.
+The Whisk Book follows a request from concentration ticks to a physical
+mixer graph and covers usage, contributing, and performance.
+[Read the book](https://whisk.used.rs/) or build it with `mdbook build docs`.
 
 ## Building 
 

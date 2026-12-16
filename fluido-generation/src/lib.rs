@@ -359,6 +359,12 @@ pub fn saturate_with_cost(
     input_space: &[Fluid],
     cost: CostConfig,
 ) -> Result<Sequence, MixerGenerationError> {
+    if direct_grid_enabled(std::slice::from_ref(&target_concentration), time_limit) {
+        if let Some(sequence) = grid::minimum_mix_chain(&target_concentration, input_space, cost) {
+            println!("{} cost {}", sequence.best_expr, sequence.cost);
+            return Ok(sequence);
+        }
+    }
     let (egraph, targets) = saturate_targets(std::slice::from_ref(&target_concentration), time_limit)?;
     let target = targets[0];
 
@@ -473,8 +479,15 @@ fn saturate_targets(
     target_concentrations: &[Concentration],
     time_limit: u64,
 ) -> Result<(EGraph<MixLang, ArithmeticAnalysis>, Vec<Id>), MixerGenerationError> {
+    if direct_grid_enabled(target_concentrations, time_limit) {
+        return Ok(grid::build(target_concentrations));
+    }
+    saturate_with_rewrites(target_concentrations, time_limit)
+}
+
+fn direct_grid_enabled(target_concentrations: &[Concentration], time_limit: u64) -> bool {
     // Keep the iteration-based runner for callers inspecting partial saturation or DOT output.
-    if time_limit > 0
+    time_limit > 0
         && target_concentrations.iter().all(Concentration::valid)
         && [
             "FLUIDO_LEGACY_SATURATION",
@@ -485,10 +498,6 @@ fn saturate_targets(
         ]
         .iter()
         .all(|key| std::env::var_os(key).is_none())
-    {
-        return Ok(grid::build(target_concentrations));
-    }
-    saturate_with_rewrites(target_concentrations, time_limit)
 }
 
 fn saturate_with_rewrites(
