@@ -1,0 +1,8 @@
+Eight distinct 1 2.705 13.4 ('joint cost: 26 (26 mixes)', 'regularized cost: 42 (27 mixes, 6 reactants, 5 storage)')
+Eight distinct 4 1.231 17.3 ('joint cost: 26 (26 mixes)', 'regularized cost: 42 (27 mixes, 6 reactants, 5 storage)')
+Sixteen distinct 1 7.684 13.2 ('joint cost: 45 (45 mixes)', 'regularized cost: 69 (45 mixes, 9 reactants, 8 storage)')
+Sixteen distinct 4 3.819 18.1 ('joint cost: 45 (45 mixes)', 'regularized cost: 69 (45 mixes, 9 reactants, 8 storage)')
+64 identical 1 0.045 13.0 ('joint cost: 32 (32 mixes)', 'regularized cost: 32 (32 mixes, 32 reactants, 0 storage)')
+64 identical 4 0.045 13.0 ('joint cost: 32 (32 mixes)', 'regularized cost: 32 (32 mixes, 32 reactants, 0 storage)')
+48 periodic 1 0.058 13.0 ('joint cost: 28 (28 mixes)', 'regularized cost: 28 (28 mixes, 20 reactants, 0 storage)')
+48 periodic 4 0.061 13.0 ('joint cost: 28 (28 mixes)', 'regularized cost: 28 (28 mixes, 20 reactants, 0 storage)')

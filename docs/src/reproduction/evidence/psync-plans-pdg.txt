@@ -1,0 +1,9 @@
+compare_plans::{closure#0}
+  join 1: compare_plans::{closure#0}::{closure#0} (statement 0, may exit) || compare_plans::{closure#0}::{closure#1} (statement 1, may exit)
+  b9   line 7    await
+compare_plans::{closure#0}::{closure#0}
+  b7   line 9    await
+  b22  line 9    call plan  [read environment "FLUIDO_JOBS"]
+compare_plans::{closure#0}::{closure#1}
+  b7   line 10   await
+  b22  line 10   call plan  [read environment "FLUIDO_JOBS"]

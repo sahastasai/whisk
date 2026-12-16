@@ -14,7 +14,12 @@ droplets, so three uses require a second physical mix.
 
 - An ordered pair averages exactly to a target tick if and only if its
   elements sit at equal offsets on either side. This is the arithmetic
-  underlying direct grid construction.
+  underlying direct grid construction. `direct_projection_iff` and
+  `multi_seed_exposed_iff` connect completed unit-nudge expansion to
+  the direct grid, including both operand orders and endpoint seeds.
+- `same_achievable_results` lifts the common legal-step relation to
+  schedules under the same physical validity predicate. The
+  attainable results and costs coincide at that model boundary.
 - A tick reachable using stock and buffer at mix depth `d` is divisible by
   `2^(8 − d)`, where subtraction on natural numbers stops at zero.
   Every dependency path in an acyclic physical plan is bounded by that
@@ -51,7 +56,7 @@ Rust CLI and its greedy multi-target extractor is tested by conformance
 and differential checks. A full Rust-to-Lean refinement proof remains
 open.
 
-[Lean source](https://github.com/sahastasai/whisk/blob/optimize/compact-grid/proofs/Whisk.lean)
+[Experimental setup and equivalence procedure](reproducibility.md) · [Lean source](https://github.com/sahastasai/whisk/blob/optimize/compact-grid/proofs/Whisk.lean)
 
 ```sh
 lean +leanprover/lean4:v4.22.0 proofs/Whisk.lean

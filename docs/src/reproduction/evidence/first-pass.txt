@@ -1,0 +1,16 @@
+Stock            baseline        0.006 s  10.7 MiB cost: 0
+Stock            direct          0.005 s  10.7 MiB cost: 0
+Half             baseline        0.813 s  17.6 MiB cost: 1
+Half             direct          0.164 s  10.7 MiB cost: 1
+Grid edge        baseline        0.876 s  17.6 MiB cost: 8
+Grid edge        direct          0.169 s  10.7 MiB cost: 8
+Weighted         baseline        1.029 s  17.7 MiB cost: 12
+Weighted         direct          0.164 s  10.8 MiB cost: 12
+Three targets    baseline       12.787 s  17.5 MiB joint cost: 12 (12 mixes) regularized cost: 21 (12 mixes, 3 reactants, 3 storage)
+Three targets    direct          2.990 s  10.8 MiB joint cost: 12 (12 mixes) regularized cost: 21 (12 mixes, 3 reactants, 3 storage)
+Three targets    direct/2 jobs   1.738 s  11.0 MiB joint cost: 12 (12 mixes) regularized cost: 21 (12 mixes, 3 reactants, 3 storage)
+Three targets    direct/cold     3.684 s  10.8 MiB joint cost: 12 (12 mixes) regularized cost: 21 (12 mixes, 3 reactants, 3 storage)
+Repeated target  baseline       10.593 s  16.8 MiB joint cost: 3 (3 mixes) regularized cost: 3 (3 mixes, 2 reactants, 0 storage)
+Repeated target  direct          2.305 s  10.8 MiB joint cost: 3 (3 mixes) regularized cost: 3 (3 mixes, 2 reactants, 0 storage)
+Repeated target  direct/2 jobs   1.613 s  11.0 MiB joint cost: 3 (3 mixes) regularized cost: 3 (3 mixes, 2 reactants, 0 storage)
+Repeated target  direct/cold     2.776 s  10.8 MiB joint cost: 3 (3 mixes) regularized cost: 3 (3 mixes, 2 reactants, 0 storage)

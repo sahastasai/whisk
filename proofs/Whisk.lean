@@ -28,6 +28,190 @@ theorem grid_pair_iff (left right output : Nat) :
     · exact Or.inr ⟨by omega, output - right, by omega, by omega⟩
   · rintro (⟨_, offset, hl, hr⟩ | ⟨_, offset, hr, hl⟩) <;> omega
 
+/-- The concentration projection of expanding a tick to a self-mix, taking
+    outward unit nudges within the grid, and swapping the two inputs. -/
+inductive NudgePair (tick : Nat) : Nat → Nat → Prop
+  | center : tick ≤ 256 → NudgePair tick tick tick
+  | outward {left right} :
+      NudgePair tick left right → 0 < left → right < 256 → NudgePair tick (left - 1) (right + 1)
+  | swap {left right} : NudgePair tick left right → NudgePair tick right left
+
+private theorem nudge_offset {tick : Nat} (offset : Nat) (lo : offset ≤ tick)
+    (hi : tick + offset ≤ 256) : NudgePair tick (tick - offset) (tick + offset) := by
+  induction offset with
+  | zero => simpa using NudgePair.center (tick := tick) (by omega)
+  | succ offset ih =>
+      have inner := ih (by omega) (by omega)
+      have step := NudgePair.outward inner (by omega) (by omega)
+      have left : tick - offset - 1 = tick - (offset + 1) := by omega
+      simpa [left, Nat.add_assoc] using step
+
+theorem nudge_pair_iff {tick left right : Nat} :
+    NudgePair tick left right ↔ left ≤ 256 ∧ right ≤ 256 ∧ left + right = 2 * tick := by
+  constructor
+  · intro nudged
+    induction nudged with
+    | center bounded => omega
+    | outward inner positive bounded ih => omega
+    | swap inner ih => omega
+  · rintro ⟨leftIn, rightIn, mean⟩
+    rcases (grid_pair_iff left right tick).mp mean with
+      ⟨_, offset, leftEq, rightEq⟩ | ⟨_, offset, rightEq, leftEq⟩
+    · have pair := nudge_offset (tick := tick) offset (by omega) (by omega)
+      have sameLeft : tick - offset = left := by omega
+      rw [sameLeft, ← rightEq] at pair
+      exact pair
+    · have pair := (nudge_offset (tick := tick) offset (by omega) (by omega)).swap
+      have sameRight : tick - offset = right := by omega
+      rw [sameRight, ← leftEq] at pair
+      exact pair
+
+/-- Concentrations exposed by repeatedly expanding inputs of reachable ticks. -/
+inductive Exposed (seed : Nat) : Nat → Prop
+  | root : Exposed seed seed
+  | input {tick left right} :
+      Exposed seed tick → NudgePair tick left right → Exposed seed left
+
+private theorem exposed_midpoint {seed : Nat} (distance tick : Nat)
+    (reached : Exposed seed tick) (positive : 0 < tick) (interior : tick < 256)
+    (low : 128 ≤ tick + distance) (high : tick ≤ 128 + distance) : Exposed seed 128 := by
+  induction distance generalizing tick with
+  | zero =>
+      have equal : tick = 128 := by omega
+      rwa [equal] at reached
+  | succ distance ih =>
+      by_cases same : tick = 128
+      · rwa [same] at reached
+      by_cases below : tick < 128
+      · have next : Exposed seed (tick + 1) := .input reached
+          (nudge_pair_iff.mpr ⟨by omega, by omega, by omega⟩ :
+            NudgePair tick (tick + 1) (tick - 1))
+        exact ih (tick + 1) next (by omega) (by omega) (by omega) (by omega)
+      · have next : Exposed seed (tick - 1) := .input reached
+          (nudge_pair_iff.mpr ⟨by omega, by omega, by omega⟩ :
+            NudgePair tick (tick - 1) (tick + 1))
+        exact ih (tick - 1) next (by omega) (by omega) (by omega) (by omega)
+
+/-- The closed unit-nudge graph contains exactly the concentrations selected by
+    the direct builder: just the seed at an endpoint, or the full interior closure. -/
+theorem exposed_iff {seed tick : Nat} (seedIn : seed ≤ 256) :
+    Exposed seed tick ↔ tick ≤ 256 ∧ (seed = 0 → tick = 0) ∧ (seed = 256 → tick = 256) := by
+  constructor
+  · intro reached
+    induction reached with
+    | root => exact ⟨seedIn, id, id⟩
+    | input parent nudges ih =>
+        have legal := nudge_pair_iff.mp nudges
+        obtain ⟨_, atZero, atStock⟩ := ih
+        refine ⟨legal.1, ?_, ?_⟩
+        · intro isZero
+          have atZero := atZero isZero
+          omega
+        · intro isStock
+          have atStock := atStock isStock
+          omega
+  · rintro ⟨bounded, atZero, atStock⟩
+    by_cases isZero : seed = 0
+    · rw [atZero isZero, ← isZero]
+      exact .root
+    by_cases isStock : seed = 256
+    · rw [atStock isStock, ← isStock]
+      exact .root
+    have center := exposed_midpoint 128 seed (.root : Exposed seed seed)
+      (by omega) (by omega) (by omega) (by omega)
+    exact .input center
+      (nudge_pair_iff.mpr ⟨bounded, by omega, by omega⟩ : NudgePair 128 tick (256 - tick))
+
+theorem direct_projection_iff {seed tick left right : Nat} (seedIn : seed ≤ 256) :
+    (Exposed seed tick ∧ NudgePair tick left right) ↔
+      ((tick ≤ 256 ∧ (seed = 0 → tick = 0) ∧ (seed = 256 → tick = 256)) ∧
+        left ≤ 256 ∧ right ≤ 256 ∧ left + right = 2 * tick) := by
+  rw [exposed_iff seedIn, nudge_pair_iff]
+
+/-- The inclusive loop bounds used by the Rust grid builder. -/
+theorem enumerated_range_iff (tick left right : Nat) :
+    (2 * tick - 256 ≤ left ∧ left ≤ min 256 (2 * tick) ∧ right = 2 * tick - left) ↔
+      left ≤ 256 ∧ right ≤ 256 ∧ left + right = 2 * tick := by
+  omega
+
+/-- A larger symmetric nudge adds no candidate to the legal unit-nudge projection. -/
+theorem coarse_nudge_preserves {tick left right step : Nat}
+    (pair : NudgePair tick left right) (enough : step ≤ right) (room : left + step ≤ 256) :
+    NudgePair tick (left + step) (right - step) := by
+  have legal := nudge_pair_iff.mp pair
+  exact nudge_pair_iff.mpr ⟨room, by omega, by omega⟩
+
+theorem multi_seed_exposed_iff (seeds : List Nat) (tick : Nat)
+    (valid : ∀ seed, seed ∈ seeds → seed ≤ 256) :
+    (∃ seed, seed ∈ seeds ∧ Exposed seed tick) ↔
+      tick ≤ 256 ∧ (tick ∈ seeds ∨ ∃ seed, seed ∈ seeds ∧ 0 < seed ∧ seed < 256) := by
+  constructor
+  · rintro ⟨seed, member, exposed⟩
+    obtain ⟨tickIn, fromZero, fromStock⟩ := (exposed_iff (valid seed member)).mp exposed
+    refine ⟨tickIn, ?_⟩
+    by_cases zero : seed = 0
+    · exact Or.inl (by simpa [zero, fromZero zero] using member)
+    by_cases full : seed = 256
+    · exact Or.inl (by simpa [full, fromStock full] using member)
+    have seedIn := valid seed member
+    exact Or.inr ⟨seed, member, by omega, by omega⟩
+  · rintro ⟨tickIn, direct | ⟨seed, member, positive, interior⟩⟩
+    · exact ⟨tick, direct, .root⟩
+    · exact ⟨seed, member, (exposed_iff (valid seed member)).mpr
+        ⟨tickIn, by omega, by omega⟩⟩
+
+/-- A step carries its output tick followed by its ordered pair of input ticks. -/
+abbrev GridStep := Nat × Nat × Nat
+
+def RewriteStep (seed : Nat) (step : GridStep) : Prop :=
+    Exposed seed step.1 ∧ NudgePair step.1 step.2.1 step.2.2
+
+def EnumeratedStep (seed : Nat) (step : GridStep) : Prop :=
+    (step.1 ≤ 256 ∧ (seed = 0 → step.1 = 0) ∧ (seed = 256 → step.1 = 256)) ∧
+      step.2.1 ≤ 256 ∧ step.2.2 ≤ 256 ∧ step.2.1 + step.2.2 = 2 * step.1
+
+theorem equivalent_steps_give_equivalent_results {Result : Type}
+    {first second : GridStep → Prop} (same : ∀ step, first step ↔ second step)
+    (physical : List GridStep → Prop) (observe : List GridStep → Result) (result : Result) :
+    (∃ schedule, physical schedule ∧
+      (∀ step, step ∈ schedule → first step) ∧ observe schedule = result) ↔
+    (∃ schedule, physical schedule ∧
+      (∀ step, step ∈ schedule → second step) ∧ observe schedule = result) := by
+  constructor <;> rintro ⟨schedule, feasible, legal, returned⟩
+  · exact ⟨schedule, feasible, fun step member => (same step).mp (legal step member), returned⟩
+  · exact ⟨schedule, feasible, fun step member => (same step).mpr (legal step member), returned⟩
+
+/-- Any common physical predicate (stock, order, and demand) and any observation
+    of a feasible schedule give the same set of possible results for both grammars.
+    This does not choose a particular schedule or prove the extractor optimal. -/
+theorem same_achievable_results {Result : Type} {seed : Nat} (seedIn : seed ≤ 256)
+    (physical : List GridStep → Prop) (observe : List GridStep → Result) (result : Result) :
+    (∃ schedule, physical schedule ∧
+      (∀ step, step ∈ schedule → RewriteStep seed step) ∧ observe schedule = result) ↔
+    (∃ schedule, physical schedule ∧
+      (∀ step, step ∈ schedule → EnumeratedStep seed step) ∧ observe schedule = result) := by
+  exact equivalent_steps_give_equivalent_results
+    (fun _ => direct_projection_iff seedIn) physical observe result
+
+def RewriteStepFrom (seeds : List Nat) (step : GridStep) : Prop :=
+    (∃ seed, seed ∈ seeds ∧ Exposed seed step.1) ∧ NudgePair step.1 step.2.1 step.2.2
+
+def EnumeratedStepFrom (seeds : List Nat) (step : GridStep) : Prop :=
+    (step.1 ≤ 256 ∧ (step.1 ∈ seeds ∨ ∃ seed, seed ∈ seeds ∧ 0 < seed ∧ seed < 256)) ∧
+      step.2.1 ≤ 256 ∧ step.2.2 ≤ 256 ∧ step.2.1 + step.2.2 = 2 * step.1
+
+theorem multi_seed_achievable_results {Result : Type} {seeds : List Nat}
+    (valid : ∀ seed, seed ∈ seeds → seed ≤ 256)
+    (physical : List GridStep → Prop) (observe : List GridStep → Result) (result : Result) :
+    (∃ schedule, physical schedule ∧
+      (∀ step, step ∈ schedule → RewriteStepFrom seeds step) ∧ observe schedule = result) ↔
+    (∃ schedule, physical schedule ∧
+      (∀ step, step ∈ schedule → EnumeratedStepFrom seeds step) ∧ observe schedule = result) := by
+  apply equivalent_steps_give_equivalent_results _ physical observe result
+  intro step
+  unfold RewriteStepFrom EnumeratedStepFrom
+  rw [multi_seed_exposed_iff seeds step.1 valid, nudge_pair_iff]
+
 private theorem stride_step {depth : Nat} (h : depth < 8) :
     stride depth = 2 * stride (depth + 1) := by
   have step : 8 - depth = (8 - (depth + 1)) + 1 := by omega
@@ -239,6 +423,10 @@ theorem ready_unchanged_without_edge {Mix : Type} (finished : Mix → Prop)
     exact Or.inl (ready dependency isInput)
 
 #print axioms reachable_stride
+#print axioms direct_projection_iff
+#print axioms multi_seed_exposed_iff
+#print axioms same_achievable_results
+#print axioms multi_seed_achievable_results
 #print axioms chain_total
 #print axioms chain_exact
 #print axioms chain_optimal

@@ -1,0 +1,16 @@
+Starting to equality saturation, this will take ~1 seconds to finish.
+Runner report
+=============
+  Stop reason: TimeLimit(1.013066026)
+  Iterations: 69
+  Egraph size: 143904 nodes, 3276 classes, 143904 memo
+  Rebuilds: 0
+  Total time: 1.0155566499999997
+    Search:  (0.57) 0.5794905579999999
+    Apply:   (0.38) 0.3835175370000001
+    Rebuild: (0.05) 0.052491438999999994
+
+(mix (fluid 0.37 1.0) (fluid 0.13 1.0)) cost 5000.999999999997
+best expr: (mix (fluid 0.37 1.0) (fluid 0.13 1.0))
+cost: 5000.999999999997
+need at least 2 storage units.

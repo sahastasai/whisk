@@ -1,0 +1,4 @@
+Starting to equality saturation, this will take ~10 seconds to finish.
+memory allocation of 32 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+timeout: the monitored command dumped core

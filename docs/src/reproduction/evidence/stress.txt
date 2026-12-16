@@ -1,0 +1,2 @@
+32 distinct 11.051 13.9 0 ['joint cost: 71 (71 mixes)', 'regularized cost: 114 (72 mixes, 27 reactants, 14 storage)']
+256 identical 0.214 12.9 0 ['joint cost: 128 (128 mixes)', 'regularized cost: 128 (128 mixes, 128 reactants, 0 storage)']

@@ -1,0 +1,9 @@
+independent_sample_batches::{closure#0}
+  join 1: independent_sample_batches::{closure#0}::{closure#0} (statement 0, may exit) || independent_sample_batches::{closure#0}::{closure#1} (statement 1, may exit)
+  b9   line 18   await
+independent_sample_batches::{closure#0}::{closure#0}
+  b7   line 22   await
+  b22  line 22   call sample_batch
+independent_sample_batches::{closure#0}::{closure#1}
+  b7   line 23   await
+  b22  line 23   call sample_batch

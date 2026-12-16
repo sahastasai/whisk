@@ -1,0 +1,4 @@
+quarter 1 1.343 56.3 0 ['Stop reason: TimeLimit(1.013066026)', 'Egraph size: 143904 nodes, 3276 classes, 143904 memo', 'best expr: (mix (fluid 0.37 1.0) (fluid 0.13 1.0))', 'cost: 5000.999999999997']
+quarter 5 5.74 338.5 0 ['Stop reason: TimeLimit(5.016700354)', 'Egraph size: 374494 nodes, 4453 classes, 374494 memo', 'best expr: (mix (fluid 0.37 1.0) (fluid 0.13 1.0))', 'cost: 5000.999999999997']
+quarter 10 9.681 469.9 -6 []
+README sample 1 1.19 107.2 0 ['Stop reason: TimeLimit(1.04428019)', 'Egraph size: 60310 nodes, 6319 classes, 60310 memo', 'best expr: (mix (fluid 0.04 1.0) (fluid 0.0 3.0))', 'cost: 1']

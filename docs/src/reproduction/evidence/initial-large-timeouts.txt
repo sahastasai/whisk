@@ -1,0 +1,2 @@
+eight distinct 45.009 17.1 124
+64 identical 45.008 17.6 124

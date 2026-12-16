@@ -11,6 +11,7 @@
 - [The Whisk contract](contract.md)
     - [What the proof covers](verification.md)
     - [Measure speed and memory](benchmarks.md)
+    - [Experimental setup, outputs, and reproduction](reproducibility.md)
 - [Make your first change](contributing.md)
 
 ---

@@ -1,5 +1,7 @@
 # Measure speed and memory
 
+[Experimental setup, exact queries, outputs, and reproduction protocol](reproducibility.md)
+
 The [Linux benchmark script](benchmark.py) compares two release executables.
 It validates exact ideal concentrations and available leaves in every printed
 plan. It checks that the optimized modes return the same expressions and

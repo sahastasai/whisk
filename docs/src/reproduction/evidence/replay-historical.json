@@ -1,0 +1,77 @@
+[
+  {
+    "suite": "historical",
+    "query": "Old quarter",
+    "revision": "historical",
+    "jobs": 1,
+    "cold": false,
+    "rewrite_limit_seconds": 1,
+    "runs": 1,
+    "median_wall_seconds": 1.21354084,
+    "max_rss_mib": 82.1171875,
+    "exit_codes": [
+      0
+    ],
+    "timeouts": 0
+  },
+  {
+    "suite": "historical",
+    "query": "Old quarter",
+    "revision": "historical",
+    "jobs": 1,
+    "cold": false,
+    "rewrite_limit_seconds": 5,
+    "runs": 1,
+    "median_wall_seconds": 5.625861647,
+    "max_rss_mib": 349.63671875,
+    "exit_codes": [
+      0
+    ],
+    "timeouts": 0
+  },
+  {
+    "suite": "historical",
+    "query": "Old quarter",
+    "revision": "historical",
+    "jobs": 1,
+    "cold": false,
+    "rewrite_limit_seconds": 10,
+    "runs": 1,
+    "median_wall_seconds": 7.27107284,
+    "max_rss_mib": 470.6484375,
+    "exit_codes": [
+      -6
+    ],
+    "timeouts": 0
+  },
+  {
+    "suite": "historical",
+    "query": "Old README sample",
+    "revision": "historical",
+    "jobs": 1,
+    "cold": false,
+    "rewrite_limit_seconds": 1,
+    "runs": 1,
+    "median_wall_seconds": 1.135052626,
+    "max_rss_mib": 109.328125,
+    "exit_codes": [
+      0
+    ],
+    "timeouts": 0
+  },
+  {
+    "suite": "historical",
+    "query": "New quarter",
+    "revision": "current",
+    "jobs": 1,
+    "cold": false,
+    "rewrite_limit_seconds": 10,
+    "runs": 1,
+    "median_wall_seconds": 0.005221303,
+    "max_rss_mib": 14.9609375,
+    "exit_codes": [
+      0
+    ],
+    "timeouts": 0
+  }
+]
