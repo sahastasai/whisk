@@ -58,7 +58,7 @@ certified stock-and-buffer shortcut when its input and cost conditions
 hold.
 
 Start in `fluido-generation/src/lib.rs` at `saturate_with_cost` or
-`saturate_multi_with_cost`. The direct representation is in
+`saturate_multi_compact`. The direct representation is in
 `fluido-generation/src/grid.rs`. The CLI routes multi-target requests
 through the same shared grid.
 

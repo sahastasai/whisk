@@ -37,7 +37,10 @@ of two to the reduced denominator. Turn the question around and double
 the target tick. To stay on the grid, choose buffer when the tick is at
 most 128 and pure stock above 128. Each backward step reduces the
 denominator by a factor of two. Reading the steps in reverse gives eight
-mixes, which attains the lower bound.
+mixes, which attains the lower bound. For 1/4, this reads as a chain
+of two mixes. Make 1/2 from buffer and stock, then mix 1/2 with buffer.
+This shortcut constructs the recipe itself and returns it without
+building an e-graph.
 
 The certified shortcut applies to one target with only endpoint
 concentrations in its input space and with zero pure-reactant weight.
@@ -134,11 +137,10 @@ Storage optimization works at another level. It explores the sets of
 mixes that could already have run. Different schedules reaching the
 same set can leave different historical peak storage, so Whisk keeps
 the smallest peak per set. Which mix is ready and how many droplets
-are open depend only on the set. The new solver updates both from the
-mix it just ran and keeps two adjacent layers. The previous solver
-scanned the graph again for each state and retained all past layers.
-The total state limit and exact-versus-achievable-bound reporting
-still apply.
+are open depend only on the set. The compact solver derives both from
+its mask and packs the peak into the same word when possible. It can
+solve disconnected components separately while preserving the total
+state limit. [Memory and very large batches](memory-batches.md)
 
 ## Give independent work its own workers
 
