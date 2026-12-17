@@ -6,7 +6,7 @@ pub fn worker_limit(default: usize) -> usize {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(default)
-        .clamp(1, 8);
+        .clamp(1, crate::resource::WORKERS);
     requested.min(std::thread::available_parallelism().map_or(1, usize::from))
 }
 
@@ -16,7 +16,7 @@ pub fn batch_worker_limit(work_items: usize) -> usize {
     let default = if work_items < 8 {
         1
     } else if available >= 12 {
-        8
+        crate::resource::WORKERS
     } else {
         4
     };
@@ -28,7 +28,7 @@ pub struct WorkerBudget(AtomicUsize);
 
 impl WorkerBudget {
     pub fn new(workers: usize) -> Self {
-        Self(AtomicUsize::new(workers.clamp(1, 8) - 1))
+        Self(AtomicUsize::new(workers.clamp(1, crate::resource::WORKERS) - 1))
     }
 
     pub fn claim(&self, count: usize) -> WorkerSlots<'_> {
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn concurrent_leases_share_one_budget_and_return_slots() {
-        let budget = WorkerBudget::new(4);
+        let budget = WorkerBudget(AtomicUsize::new(3));
         let outer = budget.claim(1);
         let rendezvous = std::sync::Barrier::new(3);
         std::thread::scope(|scope| {

@@ -314,7 +314,7 @@ impl Default for StorageBudget {
     fn default() -> Self {
         let mib = std::env::var("FLUIDO_STORAGE_MIB").ok()
             .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(32);
+            .unwrap_or(fluido_types::resource::STORAGE_MIB);
         Self::new(mib.saturating_mul(1024 * 1024))
     }
 }

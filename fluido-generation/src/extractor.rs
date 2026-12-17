@@ -134,8 +134,10 @@ impl PriceMemo {
     fn new(graph: &PricingGraph) -> Self {
         if crate::env_usize("FLUIDO_PRICE_CACHE") == Some(0) {
             Self::Disabled
-        } else if graph.node_count <= 35_000 {
+        } else if graph.node_count <= fluido_types::resource::DENSE_NODES {
             Self::Dense(vec![0; graph.node_count])
+        } else if fluido_types::resource::MEMO_SLOTS == 0 {
+            Self::Disabled
         } else {
             Self::Sampled(SampledMemo::default())
         }
@@ -173,9 +175,8 @@ struct PriceTag {
 
 impl Default for SampledMemo {
     fn default() -> Self {
-        const BUCKETS: usize = 16_384;
         Self {
-            slots: vec![None; BUCKETS],
+            slots: vec![None; fluido_types::resource::MEMO_SLOTS],
             hash: RandomState::new(),
             sample: 1,
         }
@@ -561,8 +562,10 @@ impl GreedyDAGExtractor {
             return Some(hit.solution.clone());
         }
         let solution = self.search(graph, &base).remove(&root)?;
-        if base.roots.len() + base.choices.len() + solution.choices.len() <= 512 {
-            if recent.len() == 16 {
+        if fluido_types::resource::PINNED_ENTRIES != 0
+            && base.roots.len() + base.choices.len() + solution.choices.len() <= 512
+        {
+            if recent.len() == fluido_types::resource::PINNED_ENTRIES {
                 recent.pop_front();
             }
             recent.push_back(PinnedSearch {

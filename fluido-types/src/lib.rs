@@ -4,3 +4,4 @@ pub mod expr;
 pub mod fluid;
 pub mod number;
 pub mod parallelism;
+pub mod resource;
