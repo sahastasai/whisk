@@ -45,12 +45,14 @@ storage reservation. The explorer clears runtime overrides when measuring.
 
 ## Query, measure, and select
 
-Copy [the example query](reproduction/tune.toml), edit its workload and axes,
-and open the Rust terminal UI from the repository root. Linux and `prlimit`
-from util-linux are required.
+Open the Rust terminal UI from the repository root. With no arguments it
+uses the [example query](reproduction/tune.toml). To try your own workload
+and build settings, copy the example and pass the path to your edited file.
+Linux and `prlimit` from util-linux are required.
 
 ```sh
-cargo run --locked --release -p whisk-tune -- docs/src/reproduction/tune.toml
+cargo whisk-tune
+cargo whisk-tune my-workload.toml
 ```
 
 The TUI shows the feasible Pareto frontier, ordered by the selected objective.

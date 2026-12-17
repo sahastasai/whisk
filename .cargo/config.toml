@@ -1,0 +1,2 @@
+[alias]
+whisk-tune = ["run", "--locked", "--release", "-p", "whisk-tune", "--"]

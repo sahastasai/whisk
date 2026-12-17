@@ -24,6 +24,8 @@ use std::{
 #[derive(Parser)]
 #[command(about = "Select a Whisk build for a measured workload and resource budget")]
 struct Args {
+    /// Workload and build settings in TOML.
+    #[arg(default_value = "docs/src/reproduction/tune.toml")]
     query: PathBuf,
     /// Run without the interactive terminal and print the measured frontier.
     #[arg(long)]
