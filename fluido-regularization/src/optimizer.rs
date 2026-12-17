@@ -87,6 +87,15 @@ fn simulate_single_duplication(
         return simulated_graph;
     }
 
+    if graph.neighbors_directed(bottleneck_node, Direction::Incoming).next().is_none() {
+        for &(edge, consumer) in consumers.iter().skip(1) {
+            let copy = simulated_graph.add_node(graph[bottleneck_node].clone());
+            simulated_graph.remove_edge(edge);
+            simulated_graph.add_edge(copy, consumer, "()".into());
+        }
+        return simulated_graph;
+    }
+
     // Collect subgraph nodes
     let mut subgraph = HashSet::new();
     let mut queue = VecDeque::new();
@@ -236,6 +245,47 @@ pub fn run_optimization_heuristic(
     });
 
     decisions
+}
+
+/// Generated graphs are acyclic and every consumer follows its producer. Only
+/// over-capacity producers can cause a duplication here; the interference degree
+/// and live-range metrics are used by the diagnostic report, not by this decision.
+pub fn generated_duplication_order(
+    graph: &DiGraph<Node, String>,
+    params: &CostParams,
+    model: StorageModel,
+) -> Vec<NodeIndex> {
+    let mut candidates = Vec::new();
+    for node in graph.node_indices() {
+        let label = &graph[node].label;
+        let capacity = if label == "mix" { 2 } else { 1 };
+        if graph.edges_directed(node, Direction::Outgoing).count() <= capacity {
+            continue;
+        }
+        let bottleneck = BottleneckInfo {
+            node, label: label.clone(), depth: 0, lifetime: 0,
+            interference_degree: 0, start: 0, end: 0,
+        };
+        candidates.push(evaluate_duplication(graph, &bottleneck, params, model, false));
+    }
+    if candidates.len() > 1 {
+        let mut position = vec![0; graph.node_count()];
+        for (i, node) in crate::interference::compute_topological_order(graph).into_iter().enumerate() {
+            position[node.index()] = i;
+        }
+        for decision in &mut candidates {
+            let node = decision.bottleneck.node;
+            let start = position[node.index()];
+            let end = graph.neighbors_directed(node, Direction::Outgoing)
+                .map(|consumer| position[consumer.index()]).max().unwrap_or(start);
+            decision.bottleneck.lifetime = end.saturating_sub(start);
+        }
+        candidates.sort_by(|a, b| {
+            b.savings.partial_cmp(&a.savings).unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.bottleneck.lifetime.cmp(&a.bottleneck.lifetime))
+        });
+    }
+    candidates.into_iter().map(|d| d.bottleneck.node).collect()
 }
 
 pub fn analyze_graph(

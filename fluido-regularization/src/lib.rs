@@ -19,7 +19,9 @@ use optimizer::analyze_graph;
 pub use interference::StorageModel;
 pub use duplication::{Duplication, DuplicationConfig, DuplicationOrder};
 pub use split_error::{ExpectedSplitError, SplitError, MEASURED_SPLIT_BIAS};
-pub use storage::StorageBounds;
+pub use storage::{StorageBounds, StorageBudget};
+use petgraph::graph::{DiGraph, NodeIndex};
+use dot_parser::Node;
 pub type CostParams = CostConfig;
 
 /// Lower and upper bounds (and, when cheap, the exact minimum) on the storage modules a mixer
@@ -84,19 +86,63 @@ pub fn regularize_dot_with_budget(
     config: RegularizationConfig,
     budget: &WorkerBudget,
 ) -> Result<String, String> {
-    let dot_graph = parse_dot(dot)?;
-    let graph = build_petgraph(&dot_graph);
-    let report = analyze_graph(
+    let graph = build_petgraph(&parse_dot(dot)?);
+    let (optimized, _) = regularize_graph(graph, &config, budget, &StorageBudget::default(), false);
+    Ok(export_dot_graph(&optimized))
+}
+
+/// The regularized graph and its physical operation counts for a generated mixer.
+pub struct RegularizedMixer {
+    pub dot: String,
+    pub mixes: usize,
+    pub reactants: usize,
+    pub storage: usize,
+}
+
+/// Accept an ordered mixer graph directly. Each edge represents one physical droplet.
+pub fn regularize_mixer(
+    labels: impl IntoIterator<Item = String>,
+    edges: impl IntoIterator<Item = (usize, usize)>,
+    config: RegularizationConfig,
+    budget: &WorkerBudget,
+    memory: &StorageBudget,
+) -> RegularizedMixer {
+    let mut graph = DiGraph::new();
+    for (id, label) in labels.into_iter().enumerate() {
+        graph.add_node(Node { id, label });
+    }
+    for (from, to) in edges {
+        graph.add_edge(NodeIndex::new(from), NodeIndex::new(to), "()".into());
+    }
+    let (optimized, storage) = regularize_graph(graph, &config, budget, memory, true);
+    let storage = storage.unwrap_or_else(|| storage::storage_bounds_with_budget(&optimized, memory).measure());
+    let mixes = optimized.node_weights().filter(|n| n.label == "mix").count();
+    let reactants = optimized.node_weights().filter(|n| n.label.starts_with("(fluid 1.0 ")).count();
+    RegularizedMixer { dot: export_dot_graph(&optimized), mixes, reactants, storage }
+}
+
+fn regularize_graph(
+    graph: DiGraph<Node, String>,
+    config: &RegularizationConfig,
+    budget: &WorkerBudget,
+    memory: &StorageBudget,
+    generated: bool,
+) -> (DiGraph<Node, String>, Option<usize>) {
+    let decisions = if generated && !config.match_paper {
+        optimizer::generated_duplication_order(&graph, &config.cost_params, config.storage_model)
+    } else {
+        analyze_graph(
         &graph,
         Some(config.cost_params),
         config.storage_model,
         config.match_paper,
-    );
-
-    let mut optimized_graph = apply_optimizations(&graph, &report.decisions);
-    if !config.match_paper {
-        storage::unshare_for_storage(&mut optimized_graph, &config.cost_params, budget);
-    }
-
-    Ok(export_dot_graph(&optimized_graph))
+        ).decisions.into_iter().filter(|d| d.should_duplicate).map(|d| d.bottleneck.node).collect()
+    };
+    let mut optimized_graph = apply_optimizations(graph, &decisions);
+    let storage = if config.match_paper {
+        None
+    } else {
+        storage::unshare_for_storage(&mut optimized_graph, &config.cost_params, budget, memory)
+    };
+    (optimized_graph, storage)
 }

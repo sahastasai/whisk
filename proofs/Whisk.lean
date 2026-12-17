@@ -432,3 +432,93 @@ theorem ready_unchanged_without_edge {Mix : Type} (finished : Mix → Prop)
 #print axioms chain_optimal
 
 end Whisk
+
+namespace Whisk.Storage
+
+/-- The signed degree contribution of each physical edge to a finished set.
+    Edges are listed with multiplicity, even when they share both endpoints. -/
+def delta : List (Bool × Bool) → Int
+  | [] => 0
+  | (producer, consumer) :: edges =>
+      (if producer then 1 else 0) - (if consumer then 1 else 0) + delta edges
+
+def cut : List (Bool × Bool) → Int
+  | [] => 0
+  | (producer, consumer) :: edges =>
+      (if producer && !consumer then 1 else 0) + cut edges
+
+/-- A finished consumer implies its producer is finished. -/
+def Closed (edges : List (Bool × Bool)) : Prop :=
+  ∀ e ∈ edges, e.2 = true → e.1 = true
+
+theorem cut_eq_signed_degrees (edges : List (Bool × Bool)) (closed : Closed edges) :
+    cut edges = delta edges := by
+  induction edges with
+  | nil => rfl
+  | cons edge edges ih =>
+      have tail : Closed edges := fun e hm => closed e (List.mem_cons_of_mem _ hm)
+      rcases edge with ⟨producer, consumer⟩
+      cases producer <;> cases consumer
+      · simpa [cut, delta] using ih tail
+      · have contradiction := closed (false, true) (by simp) rfl
+        contradiction
+      · simp [cut, delta, ih tail]
+      · simpa [cut, delta] using ih tail
+
+/-- The bottleneck recurrence used for one additional scheduling step. -/
+theorem extend_min (a b step : Nat) :
+    max (min a b) step = min (max a step) (max b step) := by omega
+
+/-- Clamping all intermediate values to an achievable ceiling commutes with the
+    transition. If the optimum is at most the ceiling, its final value is unchanged. -/
+theorem clamp_extend (peak step ceiling : Nat) :
+    min (max (min peak ceiling) step) ceiling = min (max peak step) ceiling := by omega
+
+def peak : List Nat → Nat
+  | [] => 0
+  | x :: xs => max x (peak xs)
+
+theorem peak_append (xs ys : List Nat) :
+    peak (xs ++ ys) = max (peak xs) (peak ys) := by
+  induction xs with
+  | nil => simp [peak]
+  | cons x xs ih => simp only [List.cons_append, peak, ih]; omega
+
+/-- In a combined schedule, restricting to one component can only lower each
+    surviving step's storage. -/
+inductive Dominated : List Nat → List Nat → Prop where
+  | nil : Dominated [] []
+  | skip : Dominated xs ys → Dominated xs (y :: ys)
+  | keep : x ≤ y → Dominated xs ys → Dominated (x :: xs) (y :: ys)
+
+theorem peak_projection {xs ys : List Nat} (h : Dominated xs ys) :
+    peak xs ≤ peak ys := by
+  induction h with
+  | nil => exact Nat.le_refl _
+  | skip _ ih => simp only [peak]; omega
+  | keep h _ ih => simp only [peak]; omega
+
+/-- A serial schedule realizes the component maximum whenever both components
+    can attain their minima. Every other schedule is bounded below by it. -/
+theorem independent_peak (xs ys zs : List Nat)
+    (left : Dominated xs zs) (right : Dominated ys zs) :
+    peak (xs ++ ys) ≤ peak zs := by
+  rw [peak_append]
+  have hl := peak_projection left
+  have hr := peak_projection right
+  omega
+
+def pairedStates (left : List α) (right : List β) : List (α × β) :=
+  left.flatMap (fun l => right.map (fun r => (l, r)))
+
+theorem independent_state_count (left : List α) (right : List β) :
+    (pairedStates left right).length = left.length * right.length := by
+  induction left with
+  | nil => simp [pairedStates]
+  | cons l ls ih =>
+      simp only [pairedStates, List.flatMap_cons, List.length_append, List.length_map,
+        List.length_cons] at ih ⊢
+      rw [ih, Nat.add_mul]
+      simp [Nat.add_comm]
+
+end Whisk.Storage

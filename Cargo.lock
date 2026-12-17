@@ -427,6 +427,7 @@ name = "fluido-regularization"
 version = "0.0.0"
 dependencies = [
  "fluido-types",
+ "hashbrown 0.14.3",
  "nom",
  "petgraph",
 ]

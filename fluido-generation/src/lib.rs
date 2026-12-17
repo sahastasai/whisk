@@ -4,7 +4,7 @@ use fluido_types::{
     error::MixerGenerationError,
     fluid::{Concentration, Fluid, LimitedFloat, Volume},
 };
-use std::{collections::HashSet, time::Duration};
+use std::{collections::{HashSet, HashMap}, sync::Arc, time::Duration};
 
 mod extractor;
 mod grid;
@@ -405,6 +405,25 @@ pub fn saturate_multi_with_cost(
     input_space: &[Fluid],
     cost: CostConfig,
 ) -> Result<MultiSequence, MixerGenerationError> {
+    let design = extract_multi(target_concentrations, time_limit, input_space, cost)?;
+    let normalize = |exprs: &[Arc<RecExpr<MixLang>>]| {
+        exprs.iter().map(|expr| normalize_expr_by_min_volume(expr)
+            .parse::<RecExpr<MixLang>>()
+            .map_err(|e| MixerGenerationError::SaturationError(e.to_string())))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let best_exprs = normalize(&design.exprs)?;
+    let solo_exprs = normalize(&design.solo_exprs)?;
+    log_multi(target_concentrations, &best_exprs, design.total, design.mixes);
+    Ok(MultiSequence { cost: design.total, mixes: design.mixes, best_exprs, solo_exprs })
+}
+
+fn extract_multi(
+    target_concentrations: &[Concentration],
+    time_limit: u64,
+    input_space: &[Fluid],
+    cost: CostConfig,
+) -> Result<extractor::MultiDesign, MixerGenerationError> {
     let (egraph, targets) = saturate_targets(target_concentrations, time_limit)?;
     let unreachable = || {
         // Name the first target that has no valid mixer on its own, or the first target if each
@@ -424,28 +443,80 @@ pub fn saturate_multi_with_cost(
         return Err(unreachable());
     }
 
-    let normalize = |exprs: &[RecExpr<MixLang>]| {
-        exprs
-            .iter()
-            .map(|expr| {
-                normalize_expr_by_min_volume(expr)
-                    .parse::<RecExpr<MixLang>>()
-                    .map_err(|e| MixerGenerationError::SaturationError(e.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()
-    };
-    let best_exprs = normalize(&design.exprs)?;
-    let solo_exprs = normalize(&design.solo_exprs)?;
-    for (target, expr) in target_concentrations.iter().zip(&best_exprs) {
+    Ok(design)
+}
+
+fn log_multi(targets: &[Concentration], exprs: &[impl std::fmt::Display], total: f64, mixes: u64) {
+    for (target, expr) in targets.iter().zip(exprs) {
         println!("{target}: {expr}");
     }
-    println!("joint cost {} ({} mixes)", design.total, design.mixes);
-    Ok(MultiSequence {
-        cost: design.total,
-        mixes: design.mixes,
-        best_exprs,
-        solo_exprs,
-    })
+    println!("joint cost {total} ({mixes} mixes)");
+}
+
+pub type MixerExpression = RecExpr<MixLang>;
+
+/// Joint and separate expression DAGs, with repeated target expressions shared by reference.
+pub struct CompactMultiSequence {
+    pub best_exprs: Vec<Arc<RecExpr<MixLang>>>,
+    pub solo_exprs: Vec<Arc<RecExpr<MixLang>>>,
+}
+
+pub fn saturate_multi_compact(
+    target_concentrations: &[Concentration],
+    time_limit: u64,
+    input_space: &[Fluid],
+    cost: CostConfig,
+) -> Result<CompactMultiSequence, MixerGenerationError> {
+    let design = extract_multi(target_concentrations, time_limit, input_space, cost)?;
+    let normalize = |exprs: Vec<Arc<RecExpr<MixLang>>>| {
+        let mut cached = HashMap::new();
+        exprs.iter().map(|expr| {
+            let key = Arc::as_ptr(expr);
+            if let Some(normalized) = cached.get(&key) {
+                return Ok(Arc::clone(normalized));
+            }
+            let normalized = Arc::new(normalize_dag(expr)?);
+            cached.insert(key, Arc::clone(&normalized));
+            Ok(normalized)
+        }).collect::<Result<Vec<_>, MixerGenerationError>>()
+    };
+    let best_exprs = normalize(design.exprs)?;
+    let solo_exprs = normalize(design.solo_exprs)?;
+    log_multi(target_concentrations, &best_exprs, design.total, design.mixes);
+    Ok(CompactMultiSequence { best_exprs, solo_exprs })
+}
+
+/// Apply the legacy volume rounding to each leaf without serializing the DAG.
+fn normalize_dag(expr: &RecExpr<MixLang>) -> Result<RecExpr<MixLang>, MixerGenerationError> {
+    let number = |id| match &expr[id] {
+        MixLang::LimitedFloat(value) => Some(value.clone()),
+        _ => None,
+    };
+    let minimum = expr.as_ref().iter().filter_map(|node| match node {
+        MixLang::Fluid([_, volume]) => number(*volume).map(f64::from),
+        _ => None,
+    }).reduce(f64::min);
+    let Some(minimum) = minimum else {
+        return Ok(expr.clone());
+    };
+    let mut normalized = RecExpr::default();
+    let mut ids = Vec::with_capacity(expr.as_ref().len());
+    for node in expr.as_ref() {
+        let node = if let MixLang::Fluid([concentration, volume]) = node {
+            let (Some(concentration), Some(volume)) = (number(*concentration), number(*volume)) else {
+                return normalize_expr_by_min_volume(expr).parse::<RecExpr<MixLang>>()
+                    .map_err(|e| MixerGenerationError::SaturationError(e.to_string()));
+            };
+            MixLang::Fluid([
+                normalized.add(MixLang::LimitedFloat(concentration)),
+                normalized.add(MixLang::LimitedFloat(LimitedFloat::from(f64::from(volume) / minimum))),
+            ])
+        } else {
+            node.clone().map_children(|id| ids[usize::from(id)])
+        };
+        ids.push(normalized.add(node));
+    }
+    Ok(normalized)
 }
 
 /// A shared design for several targets.

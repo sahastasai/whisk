@@ -1,10 +1,9 @@
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
 use petgraph::Direction;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{collections::{HashMap, HashSet, VecDeque}, fmt::Write};
 
 use crate::dot_parser::Node;
-use crate::optimizer::DuplicationDecision;
 
 /// Mixing and splitting happen in the same physical step: a mix's two input droplets come out
 /// as two output droplets of the same (averaged) concentration and volume, so one mix instance
@@ -19,15 +18,11 @@ fn capacity_of(node: &Node) -> usize {
 }
 
 pub fn apply_optimizations(
-    graph: &DiGraph<Node, String>,
-    decisions: &[DuplicationDecision],
+    mut optimized_graph: DiGraph<Node, String>,
+    duplications: &[NodeIndex],
 ) -> DiGraph<Node, String> {
-    let mut optimized_graph = graph.clone();
-
-    for decision in decisions {
-        if decision.should_duplicate {
-            apply_duplication(&mut optimized_graph, decision.bottleneck.node);
-        }
+    for &node in duplications {
+        apply_duplication(&mut optimized_graph, node);
     }
 
     // Correctness pass: no node may feed more consumers than its physical capacity (2 for a
@@ -143,6 +138,19 @@ fn apply_duplication(graph: &mut DiGraph<Node, String>, root: NodeIndex) {
     }
 
     let capacity = capacity_of(&graph[root]);
+    if graph.neighbors_directed(root, Direction::Incoming).next().is_none() {
+        // A stock leaf has no inner edges to copy. In particular, do not scan
+        // the original leaf's potentially enormous consumer list for every new dispense.
+        let kept = if consumers.len() > capacity { capacity } else { 0 };
+        for chunk in consumers[kept..].chunks(capacity) {
+            let copy = graph.add_node(graph[root].clone());
+            for &(edge, consumer) in chunk {
+                graph.remove_edge(edge);
+                graph.add_edge(copy, consumer, "()".into());
+            }
+        }
+        return;
+    }
     let subgraph_nodes = collect_subgraph(graph, root);
 
     if consumers.len() > capacity {
@@ -229,25 +237,13 @@ fn duplicate_subgraph(
 
 pub fn export_dot_graph(graph: &DiGraph<Node, String>) -> String {
     let mut output = String::from("digraph {\n");
-
     for node_idx in graph.node_indices() {
-        let node = &graph[node_idx];
-        output.push_str(&format!(
-            "    {} [ label = \"{}\"]\n",
-            node_idx.index(),
-            node.label
-        ));
+        writeln!(output, "    {} [ label = \"{}\"]", node_idx.index(), graph[node_idx].label).unwrap();
     }
-
     for edge in graph.edge_references() {
-        output.push_str(&format!(
-            "    {} -> {} [ label = \"{}\"]\n",
-            edge.source().index(),
-            edge.target().index(),
-            edge.weight()
-        ));
+        writeln!(output, "    {} -> {} [ label = \"{}\"]",
+            edge.source().index(), edge.target().index(), edge.weight()).unwrap();
     }
-
     output.push_str("}\n");
     output
 }

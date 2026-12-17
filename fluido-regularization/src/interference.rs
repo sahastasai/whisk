@@ -92,39 +92,45 @@ pub fn compute_storage_units_topo(graph: &DiGraph<Node, String>) -> usize {
 /// DFS post-order (left-first) from the sink, unrolling shared nodes (DAG → tree),
 /// then find the peak number of simultaneously live virtual registers.
 pub fn compute_storage_units(graph: &DiGraph<Node, String>) -> usize {
-    let sinks = schedule_roots(graph);
-    if sinks.is_empty() {
-        return 0;
-    }
-
-    // Generate linear IR via DFS; shared nodes are recompiled for each consumer.
-    // None = leaf (Store), Some((lhs, rhs)) = Mix instruction.
-    let mut schedule: Vec<Option<(usize, usize)>> = Vec::new();
-    for sink in sinks {
-        dfs_compile(sink, graph, &mut schedule);
-    }
-
-    let n = schedule.len();
-    if n == 0 {
-        return 0;
-    }
-
-    // last_use[i] = the step at which slot i's value is last consumed.
-    let mut last_use: Vec<usize> = (0..n).collect();
-    for (step, deps) in schedule.iter().enumerate() {
-        if let Some((lhs, rhs)) = deps {
-            last_use[*lhs] = step;
-            last_use[*rhs] = step;
+    // Each DFS occurrence leaves one result. While evaluating the right input
+    // the left result is live, and immediately before a mix both inputs are live.
+    // Repeated references can therefore share the summary of their unrolled tree.
+    fn peak(
+        node: NodeIndex,
+        graph: &DiGraph<Node, String>,
+        memo: &mut [Option<usize>],
+    ) -> usize {
+        if let Some(peak) = memo[node.index()] {
+            return peak;
         }
+        let mut inputs = graph.neighbors_directed(node, Direction::Incoming);
+        let result = if let Some(first) = inputs.next() {
+            if graph[node].is_output() {
+                peak(first, graph, memo)
+            } else {
+                let (mut left, mut right) = (first, inputs.next().expect("mix needs two inputs"));
+                for input in inputs {
+                    if input < right.max(left) {
+                        if left > right {
+                            left = input;
+                        } else {
+                            right = input;
+                        }
+                    }
+                }
+                if left > right {
+                    std::mem::swap(&mut left, &mut right);
+                }
+                peak(left, graph, memo).max(1 + peak(right, graph, memo)).max(2)
+            }
+        } else {
+            0
+        };
+        memo[node.index()] = Some(result);
+        result
     }
-
-    // Peak simultaneous live slots = storage units needed.
-    // Count live-out at each point between instructions:
-    // slot i is live-out at point t iff it was defined at or before t AND still needed after t.
-    (0..n)
-        .map(|t| (0..n).filter(|&i| i <= t && last_use[i] > t).count())
-        .max()
-        .unwrap_or(0)
+    let mut memo = vec![None; graph.node_count()];
+    schedule_roots(graph).into_iter().map(|root| peak(root, graph, &mut memo)).max().unwrap_or(0)
 }
 
 /// Where the DFS models start: every output of a multi-target graph, in order, or else the first

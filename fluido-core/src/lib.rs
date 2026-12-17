@@ -1,5 +1,5 @@
 use fluido_generation::Sequence;
-use fluido_ir::{graph::Graph, ir_builder::IRBuilder};
+use fluido_ir::{batch_graph::BatchGraph, graph::Graph, ir_builder::IRBuilder};
 #[cfg(feature = "regalloc")]
 use fluido_ir::{
     analysis::liveness::LivenessAnalysis,
@@ -263,7 +263,7 @@ pub fn search_multi_target_mixer_design(
     input_space: &[Fluid],
 ) -> Result<MultiTargetDesign, FluidoError> {
     let show = config.logging.show_mixer_graph;
-    let candidates = multi_target_candidates(config, target_concentrations, input_space)?;
+    let candidates = build_multi_target_candidates(config, target_concentrations, input_space, false)?;
     let best = candidates
         .into_iter()
         .reduce(|best, next| {
@@ -288,43 +288,45 @@ pub fn multi_target_candidates(
     target_concentrations: &[Concentration],
     input_space: &[Fluid],
 ) -> Result<Vec<MultiTargetDesign>, FluidoError> {
+    build_multi_target_candidates(config, target_concentrations, input_space, true)
+}
+
+fn build_multi_target_candidates(
+    config: Config,
+    target_concentrations: &[Concentration],
+    input_space: &[Fluid],
+    include_equivalent: bool,
+) -> Result<Vec<MultiTargetDesign>, FluidoError> {
     // Equality saturation is the only generator.
     let MixerGenerator::EqualitySaturation = config.generation.generator;
-    let sequence = fluido_generation::saturate_multi_with_cost(
+    let sequence = fluido_generation::saturate_multi_compact(
         target_concentrations,
         config.generation.time_limit,
         input_space,
         config.cost,
     )?;
-    let joint_exprs: Vec<_> = sequence
-        .best_exprs
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    let solo_exprs: Vec<_> = sequence
-        .solo_exprs
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    let same_expressions = joint_exprs == solo_exprs;
+    let same_expressions = sequence.best_exprs == sequence.solo_exprs;
     use fluido_types::parallelism::{batch_worker_limit, WorkerBudget};
     let budget = WorkerBudget::new(batch_worker_limit(target_concentrations.len()));
+    let memory = fluido_regularization::StorageBudget::default();
     let joint = || {
         build_multi_target_design(
             MultiTargetStrategy::Joint,
             target_concentrations,
-            joint_exprs,
+            &sequence.best_exprs,
             &config.cost,
             &budget,
+            &memory,
         )
     };
     let merged = || {
         build_multi_target_design(
             MultiTargetStrategy::Merged,
             target_concentrations,
-            solo_exprs,
+            &sequence.solo_exprs,
             &config.cost,
             &budget,
+            &memory,
         )
     };
     if !same_expressions {
@@ -342,6 +344,9 @@ pub fn multi_target_candidates(
         }
     }
     let joint = joint()?;
+    if same_expressions && !include_equivalent {
+        return Ok(vec![joint]);
+    }
     let merged = if same_expressions {
         MultiTargetDesign {
             strategy: MultiTargetStrategy::Merged,
@@ -356,36 +361,39 @@ pub fn multi_target_candidates(
 fn build_multi_target_design(
     strategy: MultiTargetStrategy,
     target_concentrations: &[Concentration],
-    mixer_exprs: Vec<String>,
+    mixer_exprs: &[std::sync::Arc<fluido_generation::MixerExpression>],
     cost: &CostConfig,
     budget: &fluido_types::parallelism::WorkerBudget,
+    memory: &fluido_regularization::StorageBudget,
 ) -> Result<MultiTargetDesign, FluidoError> {
-    let exprs = mixer_exprs
-        .iter()
-        .map(|expr| Expr::parse(expr))
-        .collect::<Result<Vec<_>, _>>()?;
-    let targets: Vec<(Concentration, Expr)> =
-        target_concentrations.iter().cloned().zip(exprs).collect();
-    let graph = Graph::from_targets(&targets);
+    let graph = BatchGraph::from_sequences(target_concentrations, mixer_exprs.iter().map(|expr| expr.as_ref().as_ref()))?;
     let (graph_cost, mixes) = graph.price(cost);
-    let mixer_graph_dot = graph.dot();
-    let regularized_dot = fluido_regularization::regularize_dot_with_budget(
-        &mixer_graph_dot,
+    let regularized = fluido_regularization::regularize_mixer(
+        graph.labels(),
+        graph.edges(),
         fluido_regularization::RegularizationConfig {
             cost_params: *cost,
             ..Default::default()
         },
         budget,
-    )
-    .map_err(|e| IRGenerationError::ParseError(e.to_string()))?;
-    let regularized_cost = regularized_cost(&regularized_dot, cost)?;
+        memory,
+    );
+    let mixer_graph_dot = graph.dot();
+    let regularized_cost = GraphCost {
+        mixes: regularized.mixes,
+        reactants: regularized.reactants,
+        storage: regularized.storage,
+        total: regularized.mixes as f64 * cost.mixing_unit_cost
+            + regularized.reactants as f64 * cost.reactant_cost
+            + regularized.storage as f64 * cost.storage_unit_cost,
+    };
 
     let outputs = target_concentrations
         .iter()
         .zip(mixer_exprs)
         .map(|(concentration, mixer_expr)| TargetOutput {
             concentration: concentration.clone(),
-            mixer_expr,
+            mixer_expr: mixer_expr.to_string(),
         })
         .collect();
     Ok(MultiTargetDesign {
@@ -394,7 +402,7 @@ fn build_multi_target_design(
         cost: graph_cost,
         mixes,
         mixer_graph_dot,
-        regularized_dot,
+        regularized_dot: regularized.dot,
         regularized_cost,
     })
 }
