@@ -16,7 +16,7 @@ For independent components, consecutive schedules attain the largest component m
 
 The Lean model checks the cut identity, the minimum-peak recurrence and its clamping rule, serial composition and projection dominance, and the independent state-count product. Rust tests check the implementation against exhaustive topological orders on small DAGs and exercise the component cutoff. The repeated-root regression compares occurrence-by-occurrence and counted extraction for every cyclic start in its fixture. The replay checker independently verifies each stock source, mix input, producer capacity, ordered output concentration, and reported mix and reactant counts. [Lean source](https://github.com/sahastasai/whisk/blob/optimize/compact-grid/proofs/Whisk.lean)
 
-## Results
+## Earlier latency and memory campaign
 
 | Query | Previous peak RSS | New peak RSS | Previous median | New median |
 | --- | ---: | ---: | ---: | ---: |
@@ -38,9 +38,43 @@ All five paired cases had identical CLI output bytes across both builds. The 8- 
 | 32,768 endpoint outputs | 254 ms | 32.93 MiB |
 | 8,192 outputs across 32 concentrations | 90 s timeout | 121.61 MiB at cancellation |
 
-The previous build timed out at 90 seconds on 4,096 and 32,768 periodic outputs, and on 32,768 endpoint outputs. The independent replay checker verified all completed output graphs in the table. [Stress run output](reproduction/memory-stress.txt) The final build also timed out before extraction finished on one request at each of the 257 grid points, reaching 18.94 MiB RSS at cancellation. A development build timed out on 16,384 outputs across 256 concentrations. [Full-grid recheck](reproduction/memory-full-grid.txt)
+The previous build timed out at 90 seconds on 4,096 and 32,768 periodic outputs, and on 32,768 endpoint outputs. The independent replay checker verified all completed output graphs in the table. [Stress run output](reproduction/memory-stress.txt) The build from that campaign also timed out before extraction finished on one request at each of the 257 grid points, reaching 18.94 MiB RSS at cancellation. A development build timed out on 16,384 outputs across 256 concentrations. [Full-grid recheck](reproduction/memory-full-grid.txt)
 
-The 8,192-output run printed its joint mix count before timing out, placing the bottleneck in regularization. With storage priced at zero, a diagnostic run completed in 5.23 seconds. It reported 2,455 storage units for the chosen graph. The large-graph upper-bound heuristics can interleave many independent regions. They can also reprice many candidates by cloning and traversing the whole physical graph. This is the next place to test local graph edits and component-aware scheduling. Improving the achievable upper bound on large graphs can change their reported storage cost, so it needs a separate contract and comparison.
+The 8,192-output run printed its joint mix count before timing out, placing the bottleneck in regularization. With storage priced at zero, a diagnostic run completed in 5.23 seconds. It reported 2,455 storage units for the chosen graph. The large-graph upper-bound heuristics can interleave many independent regions. They can also reprice many candidates by cloning and traversing the whole physical graph. Those measurements motivated the later test of a schedule that consumes ready droplets earlier.
+
+## E-graph design campaign
+
+Single targets use the same e-graph extraction path as batches. With only
+endpoint stocks and free reactant, the extracted standalone plan matches the
+dyadic minimum mix count at all 257 concentration ticks. This check covers a
+known optimum in that setting. Joint extraction and regularization use their
+configured cost models and make no global optimality claim.
+
+For graphs with more than 64 mixes, storage analysis now also tries a schedule
+that prioritizes ready operations that consume held droplets. It prices the
+best achievable peak among the schedules it tries. Both the mix graph and the
+legal schedules stay available. Different achievable bounds can change which
+physical design wins the cost comparison. For the earlier 8,192-output
+diagnostic graph, a consumer-first schedule used 23 storage units, compared
+with 2,455 reported by the old scheduler for that same graph. Those numbers
+compare schedule witnesses on a fixed graph, before cost-driven graph edits.
+
+The design campaign used a 2 GiB Linux address-space limit per Whisk process,
+an hour-long outer timeout, eight workers, default costs, and stock at 0 and
+1 on the HP EliteBook 845 G7 (Ryzen 7 PRO 4750U). Some runs overlapped on
+sibling hardware threads of the same cores, so elapsed times are completion evidence.
+The large plans were checked independently for ordered output concentrations,
+per-producer capacity, stock availability, and physical operation counts.
+
+| Query | Elapsed | Peak RSS | Regularized cost and operation counts |
+| --- | ---: | ---: | --- |
+| All 257 grid concentrations | 207.48 s | 19.29 MiB | 575 (512 mixes, 217 pure-reactant dispenses, 21 storage) |
+| 8,192 outputs across 32 concentrations | 273.10 s | 99.27 MiB | 10,927 (10,858 mixes, 4,000 pure-reactant dispenses, 23 storage) |
+| 44,000 periodic outputs | 0.94 s | 50.65 MiB | 27,500 (27,500 mixes, 22,000 pure-reactant dispenses, 0 storage) |
+
+All three completed and passed the independent graph checker under the 2 GiB
+address-space cap. This establishes a measured envelope for these workloads.
+[Design campaign log](reproduction/design-campaign.txt)
 
 ## Replay the experiment
 
@@ -61,3 +95,12 @@ taskset -c 0,2,4,6,8,10,12,14 python3 docs/src/reproduction/memory_batches.py \
 The runner reports median elapsed time, the largest sampled Linux `VmHWM` after the Whisk executable starts, and SHA-256 of combined CLI output. It reports `wait4` RSS separately because that measurement can inherit a larger peak from the launcher. A timeout row measures elapsed time and memory up to cancellation. [Replay script](reproduction/memory_batches.py)
 
 To replay the diagnostic, add `--case diverse-8192 --storage-cost 0` to a run of the new binary. This disables cost-driven unsharing and changes the optimization objective.
+
+To replay the design campaign, build commit `1d404c7` with
+`cargo build --locked --release -p fluido` and run:
+
+```sh
+taskset -c 0,2,4,6,8,10,12,14 python3 docs/src/reproduction/memory_batches.py \
+  --binary target/release/fluido --jobs 8 --timeout 3600 --limit-mib 2048 \
+  --case all-257 --case diverse-8192 --case periodic-44000
+```

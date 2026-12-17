@@ -44,9 +44,9 @@ changes must preserve that problem definition.
 
 ## 3. Optimization obligations
 
-- The certified single-target shortcut may use its minimum-mix theorem
-  only for endpoint-only stocks and zero reactant weight. The other
-  cases continue through the general search and pricing model.
+- Single-target and multi-target designs both extract their recipes
+  from an e-graph. The endpoint-only minimum-mix chain is a reference
+  for evaluating plan quality in the cases it covers.
 - Memo lookups must require exact key equality. In a pinned search the
   key includes the root, ordered requested outputs with multiplicity,
   and all pinned choices. Cached and recomputed results must agree.

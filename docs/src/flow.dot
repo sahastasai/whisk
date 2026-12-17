@@ -4,9 +4,7 @@ digraph Whisk {
   edge [color="#516a76", fontcolor="#294e60", fontname="DejaVu Sans", fontsize=10]
   inputs [label="Targets, available stock, and cost weights"]
   search [shape=diamond, label="Rewrite diagnostics?"]
-  eligible [shape=diamond, label="Certified endpoint request?"]
-  chain [label="Build the minimum-mix chain", fillcolor="#e7f4e9", color="#47845b"]
-  grid [label="Enumerate exact pairs on the grid"]
+  grid [label="Build the e-graph from exact grid pairs"]
   legacy [label="Run the egg rewrite runner", fillcolor="#f5f2ee", color="#806447"]
   indexed [label="Index the graph and try distinct target orders"]
   cache [shape=diamond, label="Exact version memo hit?"]
@@ -15,10 +13,8 @@ digraph Whisk {
   plan [label="Select the best DAG priced by physical use"]
   final [label="Regularize with layered storage search\nReport physical costs"]
   inputs -> search
-  search -> eligible [label="no"]
+  search -> grid [label="no"]
   search -> legacy [label="yes"]
-  eligible -> chain [label="yes"]
-  eligible -> grid [label="general search"]
   grid -> indexed
   legacy -> indexed
   indexed -> cache
@@ -27,5 +23,4 @@ digraph Whisk {
   reuse -> plan
   cold -> plan
   plan -> final
-  chain -> final
 }

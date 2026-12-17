@@ -29,26 +29,14 @@ physical design from the admissible choices.
 
 [Early volume-bearing generator](https://github.com/ucr-riple/whisk/blob/672f79f/fluido-generation/src/lib.rs) · [Published 1:1 baseline](https://github.com/ucr-riple/whisk/blob/449ab6c/fluido-generation/src/lib.rs)
 
-## Start with one target
+## Use the same search for one target or many
 
-Take 1/256 from buffer and pure stock. Any path from stock to that
-droplet needs at least eight mixes. One mix can add at most one factor
-of two to the reduced denominator. Turn the question around and double
-the target tick. To stay on the grid, choose buffer when the tick is at
-most 128 and pure stock above 128. Each backward step reduces the
-denominator by a factor of two. Reading the steps in reverse gives eight
-mixes, which attains the lower bound. For 1/4, this reads as a chain
-of two mixes. Make 1/2 from buffer and stock, then mix 1/2 with buffer.
-This shortcut constructs the recipe itself and returns it without
-building an e-graph.
-
-The certified shortcut applies to one target with only endpoint
-concentrations in its input space and with zero pure-reactant weight.
-An interior target needs both endpoints. A directly requested endpoint
-needs only its corresponding dispense. Weighted
-requests, intermediate stock solutions, and shared targets continue
-through the general solver. Diagnostic rewrite runs still call the
-rewrite runner.
+Take 1/256 from buffer and pure stock. A known minimum-mix chain
+uses eight mixes. Each equal-volume mix can add at most one
+factor of two to the reduced denominator. This gives a reference
+case for testing extraction. The production solver sends the
+single target through the same e-graph and cost model it uses
+for several targets.
 
 ## Build the finite graph directly
 

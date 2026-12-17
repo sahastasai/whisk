@@ -85,6 +85,7 @@ def validate(payload, ticks):
     assert [outputs[i] for i in sorted(outputs)] == [Fraction(tick, 256) for tick in ticks]
     cost = re.search(rb"regularized cost: .*? \((\d+) mixes, (\d+) reactants,", payload)
     assert tuple(map(int, cost.groups())) == (mixes, reactants)
+    return re.search(rb"^regularized cost: (.+)$", payload, re.M)[1].decode()
 
 
 def run(binary, ticks, args):
@@ -127,8 +128,12 @@ def run(binary, ticks, args):
         payload = log.read()
     status = 124 if timed_out else os.waitstatus_to_exitcode(status)
     if not status:
-        validate(payload, ticks)
-    return status, seconds, peak / 1024, hashlib.sha256(payload).hexdigest(), usage.ru_maxrss / 1024
+        summary = validate(payload, ticks)
+    elif b"\njoint cost " in payload:
+        summary = "stopped after extraction"
+    else:
+        summary = "stopped before extraction reported a plan"
+    return status, seconds, peak / 1024, hashlib.sha256(payload).hexdigest(), usage.ru_maxrss / 1024, summary
 
 
 def main():
@@ -149,9 +154,10 @@ def main():
             for binary in binaries[offset:] + binaries[:offset]:
                 sample = run(binary, CASES[case], args)
                 samples[binary].append(sample)
-                status, seconds, mib, digest, wait_rss = sample
+                status, seconds, mib, digest, wait_rss, summary = sample
                 print(f"{case} {binary.name} run={i + 1} status={status} "
-                      f"seconds={seconds:.3f} rss_mib={mib:.2f} wait4_rss_mib={wait_rss:.2f} sha256={digest}", flush=True)
+                      f"seconds={seconds:.3f} rss_mib={mib:.2f} wait4_rss_mib={wait_rss:.2f} "
+                      f"sha256={digest} result={summary}", flush=True)
         successful = [sample for runs in samples.values() for sample in runs if not sample[0]]
         print(f"{case} successful_output_hashes={len({sample[3] for sample in successful})}", flush=True)
         for binary, runs in samples.items():

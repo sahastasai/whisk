@@ -57,7 +57,9 @@ serial by default.
 
 ## Inspect the original rewrite search
 
-A positive `--time-limit` selects the direct grid under normal use.
+A positive `--time-limit` selects direct e-graph construction under normal
+use. This applies to single targets and batches. In normal use the flag
+does not stop extraction or regularization after that number of seconds.
 `FLUIDO_LEGACY_SATURATION=1` selects the original rewrite runner and applies
 that time limit to its saturation phase. `FLUIDO_NODE_LIMIT`,
 `FLUIDO_ITER_LIMIT`, `FLUIDO_TIME_LIMIT`, and `FLUIDO_DUMP_EGRAPH` also

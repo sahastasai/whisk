@@ -1,0 +1,9 @@
+periodic-44000 whisk-design-final run=1 status=0 seconds=0.937 rss_mib=50.65 wait4_rss_mib=50.21 sha256=3aebc9855e4bd708480931b611b43004374e8017b0553a0f2ed49063e84309fe result=27500 (27500 mixes, 22000 reactants, 0 storage)
+periodic-44000 successful_output_hashes=1
+periodic-44000 whisk-design-final median_seconds=0.937 max_rss_mib=50.65
+all-257 whisk-design-final run=1 status=0 seconds=207.482 rss_mib=19.29 wait4_rss_mib=91.95 sha256=d563db14505d3e4981d7dae0248fb144734f9178dcb298481ffd5e42820590c3 result=575 (512 mixes, 217 reactants, 21 storage)
+all-257 successful_output_hashes=1
+all-257 whisk-design-final median_seconds=207.482 max_rss_mib=19.29
+diverse-8192 whisk-design-final run=1 status=0 seconds=273.097 rss_mib=99.27 wait4_rss_mib=99.06 sha256=b0e274171eac5967f902a0401780f61ea3b4ec388c7283f58496b6c2731ca806 result=10927 (10858 mixes, 4000 reactants, 23 storage)
+diverse-8192 successful_output_hashes=1
+diverse-8192 whisk-design-final median_seconds=273.097 max_rss_mib=99.27

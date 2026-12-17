@@ -1,0 +1,17 @@
+Building the reference
+Measuring reference · One endpoint-stock dilution
+Measuring reference · Eight distinct targets
+Building 1/4 · [1, 0, 16384, 16, 32]
+1/4 · One endpoint-stock dilution
+1/4 · Eight distinct targets
+Building 2/4 · [1, 35000, 16384, 16, 32]
+2/4 · One endpoint-stock dilution
+2/4 · Eight distinct targets
+Building 3/4 · [8, 0, 16384, 16, 32]
+3/4 · One endpoint-stock dilution
+3/4 · Eight distinct targets
+Building 4/4 · [8, 35000, 16384, 16, 32]
+4/4 · One endpoint-stock dilution
+4/4 · Eight distinct targets
+0.886 s · 10.26 MiB · FLUIDO_BUILD_WORKERS=1 FLUIDO_BUILD_DENSE_NODES=35000 FLUIDO_BUILD_MEMO_SLOTS=16384 FLUIDO_BUILD_PINNED_ENTRIES=16 FLUIDO_BUILD_STORAGE_MIB=32 cargo build --locked --release -p fluido
+0.290 s · 12.31 MiB · FLUIDO_BUILD_WORKERS=8 FLUIDO_BUILD_DENSE_NODES=35000 FLUIDO_BUILD_MEMO_SLOTS=16384 FLUIDO_BUILD_PINNED_ENTRIES=16 FLUIDO_BUILD_STORAGE_MIB=32 cargo build --locked --release -p fluido

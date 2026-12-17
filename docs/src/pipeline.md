@@ -53,9 +53,8 @@ have acyclic dependencies.
 
 The general fast path enumerates the legal pairs and inserts them into
 the graph directly. The diagnostic rewrite path arrives at them by
-expansion and opposite nudges. A single target can also take the
-certified stock-and-buffer shortcut when its input and cost conditions
-hold.
+expansion and opposite nudges. Single-target and multi-target
+requests both extract their recipes from an e-graph.
 
 Start in `fluido-generation/src/lib.rs` at `saturate_with_cost` or
 `saturate_multi_compact`. The direct representation is in

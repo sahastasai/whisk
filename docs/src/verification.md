@@ -29,7 +29,7 @@ droplets, so three uses require a second physical mix.
   denominator as it changes, and applies to every tick at once.
   The resulting mix count is at most the depth of any stock-and-buffer
   recipe for that tick. This gives the minimum possible mix count
-  for the certified single-target case.
+  for the endpoint-only reference case.
 - Increasing uses cannot decrease `ceil(uses / 2)`. With a retained first
   child and a new parent mix, one extra mix gives a lower bound on the
   candidate. An exact memo key returns the value of recomputing that key.
@@ -40,7 +40,7 @@ droplets, so three uses require a second physical mix.
 
 ## Connect the model to the implementation
 
-The Rust tests independently evaluate the certified branch at every tick
+The Rust tests independently evaluate the endpoint-only reference chain at every tick
 and compare the direct grid's ordered pair projection with saturation from
 the rewrite rules. The workspace suite checks multi-target and repeated-target
 sharing, unavailable inputs, storage, graph regularization, and split-error
