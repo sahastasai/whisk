@@ -1,72 +1,10 @@
-use egg::{EGraph, Id, RecExpr};
-use fluido_types::{
-    cost::CostConfig,
-    fluid::{Concentration, Fluid, LimitedFloat},
-};
+use egg::{EGraph, Id};
+use fluido_types::fluid::{Concentration, LimitedFloat};
 
-use crate::{ArithmeticAnalysis, MixLang, Sequence};
+use crate::{ArithmeticAnalysis, MixLang};
 
 type MixerGraph = EGraph<MixLang, ArithmeticAnalysis>;
 const MAX_TICK: usize = (1.0 / Concentration::EPSILON) as usize;
-
-/// With only stock and buffer and zero stock cost, the reduced denominator gives a lower
-/// bound on mix count. Each edge can add at most one factor of two to the denominator.
-/// Mixing with an endpoint attains the bound by halving the denominator in reverse.
-pub(super) fn minimum_mix_chain(
-    target: &Concentration,
-    inputs: &[Fluid],
-    cost: CostConfig,
-) -> Option<Sequence> {
-    let stock = MAX_TICK as i64;
-    let mixes_cost = cost.mixing_unit_cost;
-    if !MAX_TICK.is_power_of_two()
-        || cost.reactant_cost != 0.0
-        || !mixes_cost.is_finite()
-        || mixes_cost < 0.0
-        || !inputs.iter().all(|fluid| {
-            let tick = fluid.concentration().wrapped;
-            tick == 0 || tick == stock
-        })
-    {
-        return None;
-    }
-    let has_endpoint = |tick| {
-        inputs
-            .iter()
-            .any(|fluid| fluid.concentration().wrapped == tick)
-    };
-    let mut chain = Vec::new();
-    let mut tick = target.wrapped;
-    while tick != 0 && tick != stock {
-        let endpoint = if tick <= stock / 2 { 0 } else { stock };
-        chain.push(endpoint);
-        tick = 2 * tick - endpoint;
-    }
-    if !has_endpoint(tick) || !chain.iter().copied().all(has_endpoint) {
-        return None;
-    }
-
-    let cost = chain.iter().fold(0.0, |cost, _| cost + mixes_cost);
-    if !cost.is_finite() {
-        return None;
-    }
-    let mut best_expr = RecExpr::default();
-    let unit = best_expr.add(MixLang::LimitedFloat(1.0.into()));
-    let dispense = |expr: &mut RecExpr<MixLang>, tick| {
-        let literal = if tick == stock {
-            unit
-        } else {
-            expr.add(MixLang::LimitedFloat(LimitedFloat { wrapped: tick }))
-        };
-        expr.add(MixLang::Fluid([literal, unit]))
-    };
-    let mut result = dispense(&mut best_expr, tick);
-    for endpoint in chain.into_iter().rev() {
-        let input = dispense(&mut best_expr, endpoint);
-        result = best_expr.add(MixLang::Mix([input, result]));
-    }
-    Some(Sequence { cost, best_expr })
-}
 
 /// Construct the mix/dispense projection of the fully saturated 1:1 grammar.
 pub(super) fn build(targets: &[Concentration]) -> (MixerGraph, Vec<Id>) {
@@ -111,6 +49,69 @@ pub(super) fn build(targets: &[Concentration]) -> (MixerGraph, Vec<Id>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::Sequence;
+    use egg::RecExpr;
+    use fluido_types::{cost::CostConfig, fluid::Fluid};
+
+    /// With only stock and buffer and zero stock cost, the reduced denominator gives a lower
+    /// bound on mix count. Each edge can add at most one factor of two to the denominator.
+    /// Mixing with an endpoint attains the bound by halving the denominator in reverse.
+    fn minimum_mix_chain(
+        target: &Concentration,
+        inputs: &[Fluid],
+        cost: CostConfig,
+    ) -> Option<Sequence> {
+        let stock = MAX_TICK as i64;
+        let mixes_cost = cost.mixing_unit_cost;
+        if !MAX_TICK.is_power_of_two()
+            || cost.reactant_cost != 0.0
+            || !mixes_cost.is_finite()
+            || mixes_cost < 0.0
+            || !inputs.iter().all(|fluid| {
+                let tick = fluid.concentration().wrapped;
+                tick == 0 || tick == stock
+            })
+        {
+            return None;
+        }
+        let has_endpoint = |tick| {
+            inputs
+                .iter()
+                .any(|fluid| fluid.concentration().wrapped == tick)
+        };
+        let mut chain = Vec::new();
+        let mut tick = target.wrapped;
+        while tick != 0 && tick != stock {
+            let endpoint = if tick <= stock / 2 { 0 } else { stock };
+            chain.push(endpoint);
+            tick = 2 * tick - endpoint;
+        }
+        if !has_endpoint(tick) || !chain.iter().copied().all(has_endpoint) {
+            return None;
+        }
+
+        let cost = chain.iter().fold(0.0, |cost, _| cost + mixes_cost);
+        if !cost.is_finite() {
+            return None;
+        }
+        let mut best_expr = RecExpr::default();
+        let unit = best_expr.add(MixLang::LimitedFloat(1.0.into()));
+        let dispense = |expr: &mut RecExpr<MixLang>, tick| {
+            let literal = if tick == stock {
+                unit
+            } else {
+                expr.add(MixLang::LimitedFloat(LimitedFloat { wrapped: tick }))
+            };
+            expr.add(MixLang::Fluid([literal, unit]))
+        };
+        let mut result = dispense(&mut best_expr, tick);
+        for endpoint in chain.into_iter().rev() {
+            let input = dispense(&mut best_expr, endpoint);
+            result = best_expr.add(MixLang::Mix([input, result]));
+        }
+        Some(Sequence { cost, best_expr })
+    }
 
     #[test]
     fn certified_chain_matches_dyadic_bound_at_every_tick() {

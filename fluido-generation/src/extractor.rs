@@ -1037,6 +1037,9 @@ mod tests {
         let pricing = extractor.pricing_graph(&graph);
         let solutions = extractor.search(&pricing, &Base::default());
         for (target, root) in targets.iter().zip(roots) {
+            let solution = solutions.get(&root).unwrap();
+            let optimal_mixes = max.trailing_zeros().saturating_sub(target.wrapped.trailing_zeros());
+            assert_eq!(solution.mixes, u64::from(optimal_mixes), "tick {}", target.wrapped);
             let mut expr = RecExpr::default();
             build_expression(
                 &graph,

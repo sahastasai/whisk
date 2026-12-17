@@ -127,12 +127,14 @@ impl MixDag {
 ///   whichever input finishes first must wait while the other reaches its own peak;
 /// - otherwise: the larger label (shared ancestry can let one input's work serve the other).
 ///
-/// A mix whose droplets feed two mixes also forces 1: only one of them can run next.
+/// A mix whose droplets feed two different mixes forces 1: only one of them can run next.
 ///
 /// Every mix must be made, so the largest label anywhere is a bound. Labels never decrease from a
 /// mix to its consumers, so with one target this is the target's label.
 fn lower_bound(dag: &MixDag) -> usize {
-    let shared = dag.consumers.iter().any(|c| c.len() >= 2);
+    let shared = dag.consumers.iter().any(|consumers| {
+        consumers.split_first().is_some_and(|(first, rest)| rest.iter().any(|other| other != first))
+    });
     if !dag.inputs.iter().any(|inputs| matches!(inputs.as_slice(), [a, b] if a != b)) {
         return usize::from(shared);
     }
@@ -257,12 +259,48 @@ fn upper_bound(dag: &MixDag) -> usize {
     }
     orders.push(order);
 
-    orders
+    let mut best = orders
         .iter()
         .filter(|o| o.len() == dag.len())
         .map(|o| dag.peak(o))
         .min()
-        .unwrap_or(0)
+        .unwrap_or(0);
+
+    if dag.len() > 64 && best != 0 {
+        if let Some(peak) = consumer_first_peak(dag) {
+            best = best.min(peak);
+        }
+    }
+    best
+}
+
+/// A second achievable schedule for large graphs. Prefer ready mixes that
+/// consume droplets already held, then mixes that add the fewest open droplets.
+/// Score it directly from the cut, counting each parallel edge separately.
+fn consumer_first_peak(dag: &MixDag) -> Option<usize> {
+    let rank = |mix: usize| {
+        let inputs = dag.inputs[mix].len();
+        (inputs, Reverse(dag.consumers[mix].len()), Reverse(mix))
+    };
+    let mut waiting: Vec<_> = dag.inputs.iter().map(Vec::len).collect();
+    let mut ready: BinaryHeap<_> = (0..dag.len())
+        .filter(|&mix| waiting[mix] == 0)
+        .map(rank)
+        .collect();
+    let (mut open, mut peak, mut scheduled) = (0, 0, 0);
+    while let Some((inputs, Reverse(outputs), Reverse(mix))) = ready.pop() {
+        let held = open - inputs;
+        peak = peak.max(held);
+        open = held + outputs;
+        scheduled += 1;
+        for &consumer in &dag.consumers[mix] {
+            waiting[consumer] -= 1;
+            if waiting[consumer] == 0 {
+                ready.push(rank(consumer));
+            }
+        }
+    }
+    (scheduled == dag.len()).then_some(peak)
 }
 
 /// Byte reservations for the exact frontiers of one design request.
@@ -953,12 +991,22 @@ mod tests {
                     consumers,
                     sinks,
                 };
-                assert_eq!(
-                    exact_minimum(&dag),
-                    Some(minimum_by_orders(&dag, &mut Vec::new()))
-                );
+                let optimum = minimum_by_orders(&dag, &mut Vec::new());
+                assert_eq!(exact_minimum(&dag), Some(optimum));
+                assert!(consumer_first_peak(&dag).unwrap() >= optimum);
             }
         }
+    }
+
+    #[test]
+    fn two_droplets_to_the_same_next_mix_need_no_storage() {
+        let mut graph = DiGraph::new();
+        let producer = graph.add_node(Node { id: 0, label: "mix".into() });
+        let consumer = graph.add_node(Node { id: 1, label: "mix".into() });
+        graph.add_edge(producer, consumer, "()".into());
+        graph.add_edge(producer, consumer, "()".into());
+        let bounds = storage_bounds(&graph);
+        assert_eq!(bounds, StorageBounds { lower: 0, upper: 0, exact: Some(0) });
     }
 
     #[test]

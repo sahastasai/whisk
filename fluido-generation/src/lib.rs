@@ -359,12 +359,6 @@ pub fn saturate_with_cost(
     input_space: &[Fluid],
     cost: CostConfig,
 ) -> Result<Sequence, MixerGenerationError> {
-    if direct_grid_enabled(std::slice::from_ref(&target_concentration), time_limit) {
-        if let Some(sequence) = grid::minimum_mix_chain(&target_concentration, input_space, cost) {
-            println!("{} cost {}", sequence.best_expr, sequence.cost);
-            return Ok(sequence);
-        }
-    }
     let (egraph, targets) = saturate_targets(std::slice::from_ref(&target_concentration), time_limit)?;
     let target = targets[0];
 
@@ -650,6 +644,20 @@ pub fn leaf_concentrations(expr: &RecExpr<MixLang>) -> Vec<LimitedFloat> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn endpoint_only_single_target_returns_the_extracted_choice() {
+        let target = Concentration::from(0.75);
+        let stocks = [Fluid::new(0.0.into(), 1.0.into()), Fluid::new(1.0.into(), 1.0.into())];
+        let cost = CostConfig::default();
+        let (graph, roots) = saturate_targets(std::slice::from_ref(&target), 10).unwrap();
+        let (selected, expected_cost) = GreedyDAGExtractor::new(concentrations(&stocks), cost)
+            .find_best(&graph, roots[0]).unwrap();
+        let actual = saturate_with_cost(target, 10, &stocks, cost).unwrap();
+        assert_eq!(actual.cost, expected_cost);
+        let expected = normalize_expr_by_min_volume(&selected).parse::<RecExpr<MixLang>>().unwrap();
+        assert_eq!(actual.best_expr, expected);
+    }
 
     #[test]
     fn direct_grid_matches_saturated_mix_projection() {
