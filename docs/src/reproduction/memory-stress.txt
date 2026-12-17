@@ -1,0 +1,15 @@
+periodic-4096 whisk-memory-final run=1 status=0 seconds=0.102 rss_mib=11.87 wait4_rss_mib=21.62 sha256=bfa8253eddefc91783a94ad83b1737e988fd23bb79d55d35dc6bc7d51561c77f
+periodic-4096 successful_output_hashes=1
+periodic-4096 whisk-memory-final median_seconds=0.102 max_rss_mib=11.87
+periodic-32768 whisk-memory-final run=1 status=0 seconds=0.426 rss_mib=33.00 wait4_rss_mib=33.00 sha256=08212e5bc355819e467f2e6282bb6fea50308c9706eacdd3a6912b61b7f3e57a
+periodic-32768 successful_output_hashes=1
+periodic-32768 whisk-memory-final median_seconds=0.426 max_rss_mib=33.00
+periodic-44000 whisk-memory-final run=1 status=0 seconds=0.541 rss_mib=50.65 wait4_rss_mib=72.91 sha256=3aebc9855e4bd708480931b611b43004374e8017b0553a0f2ed49063e84309fe
+periodic-44000 successful_output_hashes=1
+periodic-44000 whisk-memory-final median_seconds=0.541 max_rss_mib=50.65
+endpoint-32768 whisk-memory-final run=1 status=0 seconds=0.254 rss_mib=32.93 wait4_rss_mib=91.24 sha256=4546ee34255d4679b11c025673d922f745865fabdb92b2ba28b62047d16b2aaf
+endpoint-32768 successful_output_hashes=1
+endpoint-32768 whisk-memory-final median_seconds=0.254 max_rss_mib=32.93
+diverse-8192 whisk-memory-final run=1 status=124 seconds=90.023 rss_mib=121.61 wait4_rss_mib=121.10 sha256=3057ee3d6272735daa56a9562c18fb19d9f3e269aedc9c0469ffe1695aaedc86
+diverse-8192 successful_output_hashes=0
+diverse-8192 whisk-memory-final median_seconds=90.023 max_rss_mib=121.61

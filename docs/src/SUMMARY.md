@@ -12,6 +12,7 @@
     - [What the proof covers](verification.md)
     - [Measure speed and memory](benchmarks.md)
     - [Experimental setup, outputs, and reproduction](reproducibility.md)
+    - [Memory and very large batches](memory-batches.md)
 - [Make your first change](contributing.md)
 
 ---

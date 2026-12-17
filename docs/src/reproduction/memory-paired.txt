@@ -1,0 +1,45 @@
+distinct-8 whisk-memory-baseline run=1 status=0 seconds=0.397 rss_mib=48.05 wait4_rss_mib=47.50 sha256=34855287ac96c036de7575afb0924eda5b90009ef0b9d8fe5f3351ca594a2918
+distinct-8 whisk-memory-final run=1 status=0 seconds=0.259 rss_mib=14.60 wait4_rss_mib=21.26 sha256=34855287ac96c036de7575afb0924eda5b90009ef0b9d8fe5f3351ca594a2918
+distinct-8 whisk-memory-final run=2 status=0 seconds=0.242 rss_mib=14.59 wait4_rss_mib=21.38 sha256=34855287ac96c036de7575afb0924eda5b90009ef0b9d8fe5f3351ca594a2918
+distinct-8 whisk-memory-baseline run=2 status=0 seconds=0.406 rss_mib=48.12 wait4_rss_mib=47.62 sha256=34855287ac96c036de7575afb0924eda5b90009ef0b9d8fe5f3351ca594a2918
+distinct-8 whisk-memory-baseline run=3 status=0 seconds=0.386 rss_mib=47.47 wait4_rss_mib=47.47 sha256=34855287ac96c036de7575afb0924eda5b90009ef0b9d8fe5f3351ca594a2918
+distinct-8 whisk-memory-final run=3 status=0 seconds=0.244 rss_mib=14.66 wait4_rss_mib=21.38 sha256=34855287ac96c036de7575afb0924eda5b90009ef0b9d8fe5f3351ca594a2918
+distinct-8 successful_output_hashes=1
+distinct-8 whisk-memory-baseline median_seconds=0.397 max_rss_mib=48.12
+distinct-8 whisk-memory-final median_seconds=0.244 max_rss_mib=14.66
+distinct-16 whisk-memory-baseline run=1 status=0 seconds=1.542 rss_mib=40.41 wait4_rss_mib=40.41 sha256=dd7d2003a481dccedac75d54d63857b6719eb953f179714d0bcf2dfa6f1e6e9f
+distinct-16 whisk-memory-final run=1 status=0 seconds=0.957 rss_mib=15.84 wait4_rss_mib=21.76 sha256=dd7d2003a481dccedac75d54d63857b6719eb953f179714d0bcf2dfa6f1e6e9f
+distinct-16 whisk-memory-final run=2 status=0 seconds=0.988 rss_mib=15.84 wait4_rss_mib=21.76 sha256=dd7d2003a481dccedac75d54d63857b6719eb953f179714d0bcf2dfa6f1e6e9f
+distinct-16 whisk-memory-baseline run=2 status=0 seconds=1.595 rss_mib=41.40 wait4_rss_mib=41.27 sha256=dd7d2003a481dccedac75d54d63857b6719eb953f179714d0bcf2dfa6f1e6e9f
+distinct-16 whisk-memory-baseline run=3 status=0 seconds=1.565 rss_mib=41.64 wait4_rss_mib=41.17 sha256=dd7d2003a481dccedac75d54d63857b6719eb953f179714d0bcf2dfa6f1e6e9f
+distinct-16 whisk-memory-final run=3 status=0 seconds=0.958 rss_mib=15.83 wait4_rss_mib=21.76 sha256=dd7d2003a481dccedac75d54d63857b6719eb953f179714d0bcf2dfa6f1e6e9f
+distinct-16 successful_output_hashes=1
+distinct-16 whisk-memory-baseline median_seconds=1.565 max_rss_mib=41.64
+distinct-16 whisk-memory-final median_seconds=0.958 max_rss_mib=15.84
+distinct-32 whisk-memory-baseline run=1 status=0 seconds=5.489 rss_mib=18.12 wait4_rss_mib=21.76 sha256=8e85367dd1d761a0f7cd9a828df66a6019200658029811bd579a3c20ad08cf8e
+distinct-32 whisk-memory-final run=1 status=0 seconds=6.696 rss_mib=17.12 wait4_rss_mib=21.76 sha256=8e85367dd1d761a0f7cd9a828df66a6019200658029811bd579a3c20ad08cf8e
+distinct-32 whisk-memory-final run=2 status=0 seconds=6.040 rss_mib=17.11 wait4_rss_mib=21.97 sha256=8e85367dd1d761a0f7cd9a828df66a6019200658029811bd579a3c20ad08cf8e
+distinct-32 whisk-memory-baseline run=2 status=0 seconds=5.480 rss_mib=18.10 wait4_rss_mib=21.97 sha256=8e85367dd1d761a0f7cd9a828df66a6019200658029811bd579a3c20ad08cf8e
+distinct-32 whisk-memory-baseline run=3 status=0 seconds=5.458 rss_mib=18.00 wait4_rss_mib=21.97 sha256=8e85367dd1d761a0f7cd9a828df66a6019200658029811bd579a3c20ad08cf8e
+distinct-32 whisk-memory-final run=3 status=0 seconds=5.178 rss_mib=17.30 wait4_rss_mib=21.97 sha256=8e85367dd1d761a0f7cd9a828df66a6019200658029811bd579a3c20ad08cf8e
+distinct-32 successful_output_hashes=1
+distinct-32 whisk-memory-baseline median_seconds=5.480 max_rss_mib=18.12
+distinct-32 whisk-memory-final median_seconds=6.040 max_rss_mib=17.30
+periodic-48 whisk-memory-baseline run=1 status=0 seconds=0.060 rss_mib=11.39 wait4_rss_mib=21.97 sha256=26974129db473dc152ba150c736b8ede022131405783714da84a913fe17aa1df
+periodic-48 whisk-memory-final run=1 status=0 seconds=0.045 rss_mib=10.55 wait4_rss_mib=21.97 sha256=26974129db473dc152ba150c736b8ede022131405783714da84a913fe17aa1df
+periodic-48 whisk-memory-final run=2 status=0 seconds=0.045 rss_mib=10.62 wait4_rss_mib=21.97 sha256=26974129db473dc152ba150c736b8ede022131405783714da84a913fe17aa1df
+periodic-48 whisk-memory-baseline run=2 status=0 seconds=0.050 rss_mib=11.46 wait4_rss_mib=21.97 sha256=26974129db473dc152ba150c736b8ede022131405783714da84a913fe17aa1df
+periodic-48 whisk-memory-baseline run=3 status=0 seconds=0.053 rss_mib=11.47 wait4_rss_mib=21.97 sha256=26974129db473dc152ba150c736b8ede022131405783714da84a913fe17aa1df
+periodic-48 whisk-memory-final run=3 status=0 seconds=0.036 rss_mib=10.56 wait4_rss_mib=21.97 sha256=26974129db473dc152ba150c736b8ede022131405783714da84a913fe17aa1df
+periodic-48 successful_output_hashes=1
+periodic-48 whisk-memory-baseline median_seconds=0.053 max_rss_mib=11.47
+periodic-48 whisk-memory-final median_seconds=0.045 max_rss_mib=10.62
+periodic-512 whisk-memory-baseline run=1 status=0 seconds=1.591 rss_mib=12.39 wait4_rss_mib=21.97 sha256=321ec34699fd876a68926a4d85dd294abdedd9a85098f9eee323e3a576b8c3e3
+periodic-512 whisk-memory-final run=1 status=0 seconds=0.062 rss_mib=11.61 wait4_rss_mib=22.06 sha256=321ec34699fd876a68926a4d85dd294abdedd9a85098f9eee323e3a576b8c3e3
+periodic-512 whisk-memory-final run=2 status=0 seconds=0.062 rss_mib=11.55 wait4_rss_mib=22.06 sha256=321ec34699fd876a68926a4d85dd294abdedd9a85098f9eee323e3a576b8c3e3
+periodic-512 whisk-memory-baseline run=2 status=0 seconds=1.582 rss_mib=12.48 wait4_rss_mib=22.19 sha256=321ec34699fd876a68926a4d85dd294abdedd9a85098f9eee323e3a576b8c3e3
+periodic-512 whisk-memory-baseline run=3 status=0 seconds=1.575 rss_mib=12.39 wait4_rss_mib=22.19 sha256=321ec34699fd876a68926a4d85dd294abdedd9a85098f9eee323e3a576b8c3e3
+periodic-512 whisk-memory-final run=3 status=0 seconds=0.062 rss_mib=11.54 wait4_rss_mib=22.19 sha256=321ec34699fd876a68926a4d85dd294abdedd9a85098f9eee323e3a576b8c3e3
+periodic-512 successful_output_hashes=1
+periodic-512 whisk-memory-baseline median_seconds=1.582 max_rss_mib=12.48
+periodic-512 whisk-memory-final median_seconds=0.062 max_rss_mib=11.61
