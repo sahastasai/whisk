@@ -563,7 +563,8 @@ impl GreedyDAGExtractor {
         }
         let solution = self.search(graph, &base).remove(&root)?;
         if fluido_types::resource::PINNED_ENTRIES != 0
-            && base.roots.len() + base.choices.len() + solution.choices.len() <= 512
+            && base.roots.len() + base.choices.len() + solution.choices.len()
+                <= fluido_types::resource::PINNED_MAX_TERMS
         {
             if recent.len() == fluido_types::resource::PINNED_ENTRIES {
                 recent.pop_front();

@@ -25,6 +25,11 @@ compile-time variables and rebuilds affected code.
 | `FLUIDO_BUILD_MEMO_SLOTS` | 16,384 | Capacity of the sampled price memo per worker, as a power of two or zero to disable it |
 | `FLUIDO_BUILD_PINNED_ENTRIES` | 16 | Number of exact pinned-search entries retained per extraction worker. Zero disables the memo |
 | `FLUIDO_BUILD_STORAGE_MIB` | 32 | Default shared reservation for simultaneous exact storage searches, in MiB |
+| `FLUIDO_BUILD_BATCH_PARALLEL_MIN` | 8 | Minimum batch size for automatic parallel work. The worker cap still applies |
+| `FLUIDO_BUILD_PINNED_MAX_TERMS` | 512 | Maximum total number of requested roots and selected nodes in a pinned memo entry. Zero prevents caching those entries |
+| `FLUIDO_BUILD_STORAGE_COUNT_STEPS` | 1,024 | Work budget for counting reachable storage states before using the exact frontier. Zero skips the counting probe |
+| `FLUIDO_BUILD_STORAGE_FEASIBILITY_MIN` | 512 | Minimum known reachable state count at which to try the faster exact feasibility search |
+| `FLUIDO_BUILD_STORAGE_FAILED_STATES` | 8,192 | Maximum failed states retained by each feasibility search. Zero uses the exact frontier directly |
 
 For example, compile a serial build that recomputes prices and uses an 8 MiB
 reservation for exact storage search.
@@ -43,12 +48,28 @@ the e-graph, other workspaces, and materialized output. `FLUIDO_JOBS` can reduce
 the baked worker cap at runtime. `FLUIDO_STORAGE_MIB` can replace the baked
 storage reservation. The explorer clears runtime overrides when measuring.
 
+The storage knobs choose how Whisk attempts an exact solve. If a probe is
+inconclusive or a feasibility search exhausts its memo allowance, Whisk
+falls back to the exact frontier. The 200,000-state cutoff that determines
+when Whisk reports an achievable upper bound stays fixed.
+
 ## Query, measure, and select
 
 Open the Rust terminal UI from the repository root. With no arguments it
 uses the [example query](reproduction/tune.toml). To try your own workload
 and build settings, copy the example and pass the path to your edited file.
 Linux and `prlimit` from util-linux are required.
+
+For example, add the following lines to the example query's `[space]` table
+to compare two counting budgets and two feasibility memo capacities. Omitted
+axes use their defaults. Each additional value multiplies the number of
+builds in an exhaustive run.
+
+```toml
+storage_count_steps = [0, 1024]
+storage_feasibility_min = [256]
+storage_failed_states = [0, 8192]
+```
 
 ```sh
 cargo whisk-tune

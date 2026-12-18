@@ -13,7 +13,7 @@ pub fn worker_limit(default: usize) -> usize {
 /// Keep small batches serial. On wider hosts use a larger budget for independent work.
 pub fn batch_worker_limit(work_items: usize) -> usize {
     let available = std::thread::available_parallelism().map_or(1, usize::from);
-    let default = if work_items < 8 {
+    let default = if work_items < crate::resource::BATCH_PARALLEL_MIN {
         1
     } else if available >= 12 {
         crate::resource::WORKERS

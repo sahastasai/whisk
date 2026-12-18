@@ -96,7 +96,7 @@ fn tui(
             let panels = Layout::vertical([
                 Constraint::Length(3),
                 Constraint::Min(4),
-                Constraint::Length(5),
+                Constraint::Length(8),
                 Constraint::Length(3),
             ])
             .split(frame.area());
@@ -117,7 +117,7 @@ fn tui(
                 panels[0],
             );
             let rows = front.iter().map(|p| {
-                let [workers, dense, memo, pinned, reserve] = p.build.0;
+                let [workers, dense, memo, pinned, reserve, ..] = p.build.0;
                 Row::new([
                     workers.to_string(),
                     dense.to_string(),
@@ -155,7 +155,15 @@ fn tui(
             frame.render_stateful_widget(table, panels[1], &mut state);
             let detail = chosen.map_or_else(
                 || ui.status.clone(),
-                |point| format!("{}\n{}", ui.status, point.build.command()),
+                |point| {
+                    let settings = point
+                        .build
+                        .settings()
+                        .map(|(name, value)| format!("{name}={value}"))
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    format!("{}\n{settings}", ui.status)
+                },
             );
             frame.render_widget(
                 Paragraph::new(detail)

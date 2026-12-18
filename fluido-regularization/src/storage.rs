@@ -503,7 +503,8 @@ fn exact_component(
             successors &= successors - 1;
         }
     }
-    let count = count_ideals(full, &above, &below, state_limit + 1, &mut 1024);
+    let mut count_steps = fluido_types::resource::STORAGE_COUNT_STEPS;
+    let count = count_ideals(full, &above, &below, state_limit + 1, &mut count_steps);
     if count.is_some_and(|count| count > state_limit) {
         return None;
     }
@@ -522,11 +523,17 @@ fn exact_component(
     }
 
     let ceiling = ceiling.min(group.iter().map(|&m| dag.inputs[m].len()).sum());
-    if let Some(count) = count.filter(|&count| count >= 512) {
+    let failed_limit = fluido_types::resource::STORAGE_FAILED_STATES;
+    if let Some(count) = count.filter(|&count| {
+        failed_limit > 0 && count >= fluido_types::resource::STORAGE_FEASIBILITY_MIN
+    }) {
         // Once the old cutoff outcome is known, a bounded feasibility search
         // can certify the optimum without keeping the complete frontiers.
-        let _reservation = budget.reserve(256 * 1024);
-        if let Some(peak) = minimum_feasible(dag, group, ceiling, &lookup) {
+        // A growing hash table may retain half as many old buckets during a resize.
+        let buckets = (failed_limit * 8).div_ceil(7).next_power_of_two().max(4);
+        let bytes = (buckets + buckets / 2) * (std::mem::size_of::<u64>() + 1) + 64;
+        let _reservation = budget.reserve(bytes.next_power_of_two());
+        if let Some(peak) = minimum_feasible(dag, group, ceiling, &lookup, failed_limit) {
             return Some((peak, count));
         }
     }
@@ -558,13 +565,14 @@ fn minimum_feasible(
     group: &[usize],
     ceiling: usize,
     lookup: &CutLookup,
+    failed_limit: usize,
 ) -> Option<usize> {
-    const FAILED_LIMIT: usize = 8192;
     struct Trial<'a> {
         dag: &'a MixDag,
         group: &'a [usize],
         lookup: &'a CutLookup,
         failed: HashTable<u64>,
+        failed_limit: usize,
         limit: usize,
     }
     impl Trial<'_> {
@@ -585,14 +593,14 @@ fn minimum_feasible(
                     return Some(true);
                 }
             }
-            if self.failed.len() == FAILED_LIMIT {
+            if self.failed.len() == self.failed_limit {
                 return None;
             }
             self.failed.insert_unique(hash_mask(remaining), remaining, |&mask| hash_mask(mask));
             Some(false)
         }
     }
-    let mut trial = Trial { dag, group, lookup, failed: HashTable::new(), limit: 0 };
+    let mut trial = Trial { dag, group, lookup, failed: HashTable::new(), failed_limit, limit: 0 };
     let mut lowest = 0;
     let mut highest = ceiling;
     let full = u64::MAX >> (64 - group.len());

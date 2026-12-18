@@ -1,8 +1,9 @@
 use anyhow::{anyhow, ensure, Context, Result};
+use fluido_types::resource::KNOBS;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom},
     os::{fd::AsRawFd, unix::process::CommandExt},
@@ -12,14 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-const KNOBS: [&str; 5] = [
-    "WORKERS",
-    "DENSE_NODES",
-    "MEMO_SLOTS",
-    "PINNED_ENTRIES",
-    "STORAGE_MIB",
-];
-const REFERENCE: Build = Build([8, 35_000, 16_384, 16, 32]);
+const REFERENCE: Build = {
+    let mut values = [0; KNOBS.len()];
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = KNOBS[i].default;
+        i += 1;
+    }
+    Build(values)
+};
 const REQUEST_OVERRIDES: [&str; 8] = [
     "FLUIDO_JOBS",
     "FLUIDO_STORAGE_MIB",
@@ -32,7 +34,7 @@ const REQUEST_OVERRIDES: [&str; 8] = [
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct Build(pub [usize; 5]);
+pub struct Build(pub [usize; KNOBS.len()]);
 
 impl Build {
     pub fn command(self) -> String {
@@ -42,11 +44,15 @@ impl Build {
             + "cargo build --locked --release -p fluido"
     }
 
-    fn variables(self) -> impl Iterator<Item = (String, String)> {
+    pub fn settings(self) -> impl Iterator<Item = (&'static str, usize)> {
+        KNOBS.iter().map(|knob| knob.name).zip(self.0)
+    }
+
+    fn variables(self) -> impl Iterator<Item = (&'static str, String)> {
         KNOBS
-            .into_iter()
+            .iter()
             .zip(self.0)
-            .map(|(name, value)| (format!("FLUIDO_BUILD_{name}"), value.to_string()))
+            .map(|(knob, value)| (knob.env, value.to_string()))
     }
 }
 
@@ -68,46 +74,32 @@ impl Objective {
 }
 
 #[derive(Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Space {
-    workers: Option<Vec<usize>>,
-    dense_nodes: Option<Vec<usize>>,
-    memo_slots: Option<Vec<usize>>,
-    pinned_entries: Option<Vec<usize>>,
-    storage_mib: Option<Vec<usize>>,
-}
+#[serde(transparent)]
+struct Space(BTreeMap<String, Vec<usize>>);
 
 impl Space {
     fn builds(&self) -> Result<Vec<Build>> {
-        let axes = [
-            &self.workers,
-            &self.dense_nodes,
-            &self.memo_slots,
-            &self.pinned_entries,
-            &self.storage_mib,
-        ];
-        let bounds = [
-            (1, 64),
-            (0, u32::MAX as usize),
-            (0, 1 << 24),
-            (0, 1 << 20),
-            (1, 1 << 20),
-        ];
+        for name in self.0.keys() {
+            ensure!(
+                KNOBS.iter().any(|knob| knob.name == name),
+                "unknown build setting: {name}"
+            );
+        }
         let mut builds = vec![REFERENCE];
-        for (index, values) in axes.into_iter().enumerate() {
-            let mut values = values.clone().unwrap_or_else(|| vec![REFERENCE.0[index]]);
+        for (index, knob) in KNOBS.iter().enumerate() {
+            let mut values = self
+                .0
+                .get(knob.name)
+                .cloned()
+                .unwrap_or_else(|| vec![knob.default]);
             values.sort_unstable();
             values.dedup();
-            ensure!(!values.is_empty(), "{} has no values", KNOBS[index]);
-            for &n in &values {
+            ensure!(!values.is_empty(), "{} has no values", knob.name);
+            for &value in &values {
                 ensure!(
-                    (bounds[index].0..=bounds[index].1).contains(&n),
-                    "{} is out of range: {n}",
-                    KNOBS[index]
-                );
-                ensure!(
-                    index != 2 || n == 0 || n.is_power_of_two(),
-                    "memo_slots requires zero or powers of two"
+                    knob.accepts(value),
+                    "invalid value for {}: {value}",
+                    knob.name
                 );
             }
             let mut next = Vec::new();
@@ -558,9 +550,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_space_uses_shared_knobs_and_defaults() {
+        let space: Space = toml::from_str("storage_failed_states = [0, 64]").unwrap();
+        let builds = space.builds().unwrap();
+        assert_eq!(builds.len(), 2);
+        assert_eq!(
+            builds[0].settings().find(|&(name, _)| name == "workers"),
+            Some(("workers", 8))
+        );
+        assert!(builds[0]
+            .command()
+            .contains("FLUIDO_BUILD_STORAGE_FAILED_STATES=0 "));
+        assert!(builds[1]
+            .command()
+            .contains("FLUIDO_BUILD_STORAGE_FAILED_STATES=64 "));
+
+        for invalid in ["unrecognized = [1]", "workers = [0]", "memo_slots = [3]"] {
+            assert!(toml::from_str::<Space>(invalid).unwrap().builds().is_err());
+        }
+    }
+
+    #[test]
     fn selection_can_trade_latency_for_memory() {
         let make = |workers, seconds, rss_kib| Point {
-            build: Build([workers, 0, 0, 0, 1]),
+            build: {
+                let mut build = REFERENCE;
+                build.0[0] = workers;
+                build
+            },
             seconds,
             rss_kib,
         };

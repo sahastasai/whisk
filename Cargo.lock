@@ -1371,6 +1371,7 @@ dependencies = [
  "anyhow",
  "clap",
  "crossterm",
+ "fluido-types",
  "libc",
  "ratatui",
  "serde",

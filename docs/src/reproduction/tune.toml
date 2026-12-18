@@ -11,6 +11,12 @@ dense_nodes = [0, 35000]
 memo_slots = [16384]
 pinned_entries = [16]
 storage_mib = [32]
+# Uncomment an axis to explore additional values. Omitted axes use build defaults.
+# batch_parallel_min = [4, 8]
+# pinned_max_terms = [128, 512]
+# storage_count_steps = [0, 1024]
+# storage_feasibility_min = [256, 512]
+# storage_failed_states = [0, 8192]
 
 [[workloads]]
 name = "One endpoint-stock dilution"

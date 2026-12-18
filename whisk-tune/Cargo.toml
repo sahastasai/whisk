@@ -7,6 +7,7 @@ edition = "2021"
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 crossterm = "0.28"
+fluido-types = { path = "../fluido-types" }
 libc = "0.2"
 ratatui = "0.29"
 serde = { workspace = true, features = ["derive"] }
